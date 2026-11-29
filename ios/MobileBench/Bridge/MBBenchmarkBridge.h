@@ -7,10 +7,12 @@ NS_ASSUME_NONNULL_BEGIN
 FOUNDATION_EXPORT NSString *const MBInterruptLeftForeground;
 
 /// core からの進捗通知。計測スレッド (バックグラウンド) から呼ばれる。
-/// phase: "prepare" / "peak" / "sustained" / "diagnostics"
-/// waitMs: 回復待ち・事前負荷の経過時間 (それ以外は -1)、attempt: 測り直しの回数 (1 始まり)
+/// phase: "prepare" / "start_wait" / "peak" / "sustained" / "diagnostics"
+/// waitMs: 開始待ち・回復待ち・事前負荷の経過時間 (それ以外は -1)
+/// waitLimitMs: その待ちの上限 (開始待ち: 開始待ちの長さ、回復待ち: 休み + 確かめ直しの上限、事前負荷: 上限。それ以外は -1)
+/// attempt: 測り直しの回数 (1 始まり)
 typedef void (^MBProgressHandler)(NSInteger step, NSInteger totalSteps, NSInteger testIndex, NSInteger testCount,
-                                  NSString *testName, BOOL warmup, NSString *phase, NSInteger waitMs,
+                                  NSString *testName, NSString *phase, NSInteger waitMs, NSInteger waitLimitMs,
                                   NSInteger attempt);
 
 /// core の mb::Runner を包む Objective-C++ ブリッジ。計測ロジックは持たない。

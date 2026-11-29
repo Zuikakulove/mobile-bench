@@ -69,8 +69,8 @@ static_assert(SameString(mb::kInterruptLeftForeground, "left_foreground"),
   try {
     const std::string json = _runner->run_json([progress](const mb::Progress &p) {
       if (progress) {
-        progress(p.step, p.total_steps, p.test_index, p.test_count, ToNS(p.test_name), p.warmup, ToNS(p.phase),
-                 p.wait_ms, p.attempt);
+        progress(p.step, p.total_steps, p.test_index, p.test_count, ToNS(p.test_name), ToNS(p.phase), p.wait_ms,
+                 p.wait_limit_ms, p.attempt);
       }
     });
     _runner->set_condition_probe(nullptr);

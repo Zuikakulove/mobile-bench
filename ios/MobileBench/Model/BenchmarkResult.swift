@@ -1,11 +1,11 @@
 import Foundation
 
-/// core が返す JSON (schema_version 7) の表示用モデル。
+/// core が返す JSON (schema_version 8) の表示用モデル。
 /// スコア計算などは一切行わず、JSON の値をそのまま読むだけ。
 struct BenchmarkResult: Decodable {
     struct Config: Decodable {
-        let warmupRuns: Int
-        let measuredRuns: Int
+        let warmupWindows: Int
+        let measuredWindows: Int
         let logicalCores: Int
     }
 
@@ -18,28 +18,22 @@ struct BenchmarkResult: Decodable {
         let optimized: Bool
     }
 
-    struct Worker: Decodable {
-        let worker: Int
-        let units: Int
-        let busyNs: Int64
+    /// 窓 1 つの、ワーカー 1 本の記録
+    struct WindowWorker: Decodable {
+        let units: Int64
+        let ns: Int64
         let cpus: [Int]
-        let ghzBefore: Double
-        let ghzAfter: Double
+        let unitNsMin: Int64
+        let unitNsMax: Int64
     }
 
-    struct RunDetail: Decodable {
+    /// 窓 1 つの内訳 (ウォームアップの窓を含む)
+    struct Window: Decodable {
         let warmup: Bool
-        let ns: Int64
-        let unitNs: [Int64]?
-        let workers: [Worker]
-
-        var ghzBefore: Double { Self.average(workers.map(\.ghzBefore)) }
-        var ghzAfter: Double { Self.average(workers.map(\.ghzAfter)) }
-
-        private static func average(_ values: [Double]) -> Double {
-            let v = values.filter { $0 > 0 }
-            return v.isEmpty ? 0 : v.reduce(0, +) / Double(v.count)
-        }
+        let units: Int64
+        let nsPerUnit: Int64
+        let unitsPerSec: Double
+        let workers: [WindowWorker]
     }
 
     struct TestEntry: Decodable, Identifiable {
@@ -47,18 +41,25 @@ struct BenchmarkResult: Decodable {
         let id: String
         let name: String
         let threads: Int
-        let medianNs: Int64
-        let runsNs: [Int64]
+        /// 本計測の窓の「1 単位あたりの時間」の中央値 (ns)。スコア = referenceNsPerUnit / medianNsPerUnit * 1000
+        let medianNsPerUnit: Int64
+        let referenceNsPerUnit: Int64
+        let windowMs: Int?
         let score: Double
         let valid: Bool
         let error: String?
-        let runDetails: [RunDetail]?
+        /// 採用した回の窓 (ウォームアップの窓を含む)
+        let windows: [Window]?
         let stable: Bool?
         let spread: Double?
         let attempts: Int?
         let ghz: Double?
         let waitMs: Int?
         let recovered: Bool?
+        /// 回復待ちの確認ごとの全コア実効クロック (GHz)
+        let checkGhz: [Double]?
+        /// 確かめ直しの合計の上限で打ち切ったか
+        let recheckBudgetExhausted: Bool?
         /// peak と sustained で同じ id のテストがあるため、一覧の識別子は段階込みにする
         var key: String { (phase ?? "") + "/" + id }
     }

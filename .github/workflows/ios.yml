@@ -64,11 +64,11 @@ jobs:
             ios/MobileBench/Model/BenchmarkResult.swift .github/scripts/swift_parse_check/main.swift \
             -o build-swift-check/swift_parse_check
           ./build-swift-check/swift_parse_check build-swift-check/cli-diagnostics.json
-          # 検査が空振りしていないことの確認: 必須のキー (tests[].median_ns) を消した JSON は読めないこと
-          python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); [t.pop("median_ns") for t in d["tests"]]; json.dump(d, open(sys.argv[2], "w"))' \
+          # 検査が空振りしていないことの確認: 必須のキー (tests[].median_ns_per_unit) を消した JSON は読めないこと
+          python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); [t.pop("median_ns_per_unit") for t in d["tests"]]; json.dump(d, open(sys.argv[2], "w"))' \
             build-swift-check/cli-diagnostics.json build-swift-check/broken.json
           if ./build-swift-check/swift_parse_check build-swift-check/broken.json; then
-            echo "::error::swift_parse_check accepted a JSON without tests[].median_ns"
+            echo "::error::swift_parse_check accepted a JSON without tests[].median_ns_per_unit"
             exit 1
           fi
           echo "OK: the broken JSON was rejected"

@@ -3,19 +3,20 @@
     <string name="app_name">MobileBench</string>
     <string name="start">計測開始</string>
     <string name="cancel">中止</string>
-    <string name="idle_hint">「計測開始」を押すと CPU テストを「ピーク」と「持続」の 2 段階で実行します (1〜5 分かかります)。充電中・高温時はスコアが変わることがあります。</string>
+    <string name="idle_hint">「計測開始」を押すと CPU テストを「ピーク」と「持続」の 2 段階で実行します (約 1 分。端末の状態によっては 2 分ほど。診断モードではさらに約 1 分)。開始の直後に 10 秒の開始待ちがあります。端末を置いて、画面に触れないでください。充電中・高温時はスコアが変わることがあります。</string>
     <string name="running_hint">計測中は他のアプリを操作しないでください。</string>
-    <string name="phase_warmup">ウォームアップ</string>
-    <string name="phase_measure">本計測</string>
+    <string name="phase_measure">計測中</string>
     <string name="overall_score">総合スコア</string>
     <string name="peak_score">ピーク</string>
     <string name="sustained_score">持続</string>
     <string name="retention_label">持続率 %1$s%%</string>
-    <string name="phase_prepare">準備 (基準クロックの測定)</string>
+    <string name="phase_prepare">準備 (クロックの測定)</string>
+    <string name="phase_start_wait">開始待ち</string>
+    <string name="start_waiting">開始待ち: 端末を置いて、画面に触れないでください (残り %1$d 秒)</string>
     <string name="phase_peak">ピーク (各テスト前に端末の回復を待って計測)</string>
     <string name="phase_sustained">持続 (全コアに負荷をかけた後、休まず計測)</string>
     <string name="phase_diagnostics">診断 (スコア対象外)</string>
-    <string name="waiting_recovery">回復待ち %1$d 秒 (最大 60 秒)</string>
+    <string name="waiting_recovery">回復待ち %1$d 秒 (最大 %2$d 秒)</string>
     <string name="preconditioning">事前負荷 %1$d 秒</string>
     <string name="retry_label">(測り直し %1$d 回目)</string>
     <string name="unstable">計測中に端末の状態が変わり、ばらつきが大きいままでした (参考値)</string>
@@ -29,8 +30,8 @@
     <string name="hide_json">結果 JSON を隠す</string>
     <string name="build_label">アプリ %1$s (build %2$d · %3$s)</string>
     <string name="diagnostics_label">診断モード (ブースト推移・クロック推定の比較・コア種類別・行列サイズ掃引。スコアには影響しません。+1分程度)</string>
-    <string name="show_runs">各回の内訳を表示</string>
-    <string name="hide_runs">各回の内訳を隠す</string>
+    <string name="show_runs">窓ごとの内訳を表示</string>
+    <string name="hide_runs">窓ごとの内訳を隠す</string>
     <string name="sweep_title">診断: 行列サイズとキャッシュ</string>
     <string name="sweep_hint">WS = 作業領域 (A+B+C)。MT はスレッドごとに C を持つ。サイズが L2 を超えると GF (GFLOPS) が下がるかを見る。</string>
     <string name="freq_samples">周波数サンプル数: %1$d (0 の場合はこの端末では読み取り不可)</string>

@@ -127,13 +127,18 @@ private fun ProgressSection(s: UiState.Running) {
         if (s.testName.isNotEmpty()) {
             val index = if (s.testIndex < s.testCount) "(${s.testIndex + 1}/${s.testCount}) " else ""
             val retry = if (s.attempt > 1) " " + stringResource(R.string.retry_label, s.attempt) else ""
+            // 待ちの残りと上限は、core の進捗 (waitMs と waitLimitMs) から求める
             val status = when {
-                s.waitMs >= 0 && s.phase == "peak" -> stringResource(R.string.waiting_recovery, s.waitMs / 1000)
+                s.phase == "start_wait" -> stringResource(
+                    R.string.start_waiting,
+                    ((s.waitLimitMs - s.waitMs).coerceAtLeast(0) + 999) / 1000,
+                )
+                s.waitMs >= 0 && s.phase == "peak" ->
+                    stringResource(R.string.waiting_recovery, s.waitMs / 1000, s.waitLimitMs.coerceAtLeast(0) / 1000)
                 s.waitMs >= 0 -> stringResource(R.string.preconditioning, s.waitMs / 1000)
-                s.warmup -> stringResource(R.string.phase_warmup)
                 else -> stringResource(R.string.phase_measure)
             }
-            Text("$index${s.testName}$retry  [$status]")
+            if (s.phase == "start_wait") Text(status) else Text("$index${s.testName}$retry  [$status]")
         }
         Text(stringResource(R.string.running_hint), style = MaterialTheme.typography.bodySmall)
     }
@@ -215,8 +220,8 @@ private fun TestCard(t: BenchmarkResult.TestEntry) {
             Text(
                 String.format(
                     Locale.ROOT,
-                    "median %.1f ms / threads %d / %.2f GHz / ±%.1f%%%s%s%s",
-                    t.medianNs / 1e6,
+                    "median %.3f ms/unit / threads %d / %.2f GHz / ±%.1f%%%s%s%s",
+                    t.medianNsPerUnit / 1e6,
                     t.threads,
                     t.ghz,
                     t.spread * 100,
@@ -231,13 +236,15 @@ private fun TestCard(t: BenchmarkResult.TestEntry) {
                     style = MaterialTheme.typography.bodySmall)
             }
             t.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            if (t.runs.isNotEmpty()) {
+            if (t.windows.isNotEmpty()) {
                 TextButton(onClick = { expanded = !expanded }, modifier = Modifier.padding(0.dp)) {
                     Text(stringResource(if (expanded) R.string.hide_runs else R.string.show_runs))
                 }
                 if (expanded) {
+                    var measured = 0
                     Text(
-                        t.runs.mapIndexed { i, r -> formatRun(i, r, t.threads > 1) }.joinToString("\n"),
+                        t.windows.map { w -> formatWindow(if (w.warmup) 0 else ++measured, w, t.threads > 1) }
+                            .joinToString("\n"),
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
                     )
@@ -326,17 +333,12 @@ private fun RawJson(json: String) {
     }
 }
 
-/** 例: "#3  109.4ms cpu7     4.31→4.32GHz [27.1 27.4 27.5 27.4]" */
-private fun formatRun(index: Int, r: BenchmarkResult.RunEntry, multi: Boolean): String {
-    val label = if (r.warmup) "W " else "#$index"
-    val cpus = if (r.cpus.isEmpty()) "cpu?" else "cpu" + compressRanges(r.cpus)
-    val ghz = if (r.ghzAfter > 0) String.format(Locale.ROOT, "%.2f→%.2fGHz", r.ghzBefore, r.ghzAfter) else ""
-    val tail = if (multi) {
-        if (r.unitsPerWorker.isEmpty()) "" else "units ${r.unitsPerWorker.min()}-${r.unitsPerWorker.max()}"
-    } else {
-        r.unitNs.joinToString(" ", "[", "]") { String.format(Locale.ROOT, "%.1f", it / 1e6) }
-    }
-    return String.format(Locale.ROOT, "%-3s %7.1fms %-8s %s %s", label, r.ns / 1e6, cpus, ghz, tail)
+/** 例: "#1 150 units 1.333 ms/unit cpu7" (マルチは "w 48-150" を足す。w = ワーカーごとの単位数の最小と最大) */
+private fun formatWindow(index: Int, w: BenchmarkResult.WindowEntry, multi: Boolean): String {
+    val label = if (w.warmup) "W " else "#$index"
+    val cpus = if (w.cpus.isEmpty()) "cpu?" else "cpu" + compressRanges(w.cpus)
+    val tail = if (multi && w.unitsPerWorker.isNotEmpty()) " w ${w.unitsPerWorker.min()}-${w.unitsPerWorker.max()}" else ""
+    return String.format(Locale.ROOT, "%-3s %d units %.3f ms/unit %s%s", label, w.units, w.nsPerUnit / 1e6, cpus, tail)
 }
 
 /** [0,1,2,3,6,7] -> "0-3,6-7" */
@@ -384,6 +386,7 @@ private fun ScoreColumn(label: String, score: Double, stable: Boolean) {
 @Composable
 private fun phaseLabel(phase: String): String = when (phase) {
     "prepare" -> stringResource(R.string.phase_prepare)
+    "start_wait" -> stringResource(R.string.phase_start_wait)
     "peak" -> stringResource(R.string.phase_peak)
     "sustained" -> stringResource(R.string.phase_sustained)
     "diagnostics" -> stringResource(R.string.phase_diagnostics)

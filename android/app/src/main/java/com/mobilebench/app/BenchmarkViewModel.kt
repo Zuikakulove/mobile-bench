@@ -28,9 +28,9 @@ sealed interface UiState {
         val testName: String,
         val testIndex: Int,
         val testCount: Int,
-        val warmup: Boolean,
         val phase: String = "",
         val waitMs: Int = -1,
+        val waitLimitMs: Int = -1,
         val attempt: Int = 1,
     ) : UiState
     data class Done(val result: BenchmarkResult, val rawJson: String) : UiState
@@ -54,7 +54,7 @@ class BenchmarkViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun start() {
         if (_state.value is UiState.Running) return
-        _state.value = UiState.Running(0f, "", 0, 0, true)
+        _state.value = UiState.Running(0f, "", 0, 0)
         val diagnosticsEnabled = _diagnostics.value
         viewModelScope.launch {
             // 計測は UI スレッドをブロックしないよう Default ディスパッチャ (ワーカースレッド) で実行
@@ -68,16 +68,16 @@ class BenchmarkViewModel(application: Application) : AndroidViewModel(applicatio
                         current = bench
                         try {
                             val listener = ProgressListener {
-                                    step, total, testIndex, testCount, testName, warmup, phase, waitMs, attempt ->
+                                    step, total, testIndex, testCount, testName, phase, waitMs, waitLimitMs, attempt ->
                                 // StateFlow はスレッドセーフなのでバックグラウンドから直接更新してよい
                                 _state.value = UiState.Running(
                                     fraction = if (total > 0) (step.toFloat() / total).coerceAtMost(1f) else 0f,
                                     testName = testName,
                                     testIndex = testIndex,
                                     testCount = testCount,
-                                    warmup = warmup,
                                     phase = phase,
                                     waitMs = waitMs,
+                                    waitLimitMs = waitLimitMs,
                                     attempt = attempt,
                                 )
                             }

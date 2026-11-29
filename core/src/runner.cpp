@@ -105,36 +105,29 @@ double loaded_probe(detail::WorkerPool& pool, int load_ms) {
   return mean_positive(ghz);
 }
 
-// cancelled を見ながら眠る
+// stop を見ながら眠る (50 ms 刻み)
 void sleep_ms(int ms, const std::atomic<bool>& cancelled) {
   for (int slept = 0; slept < ms && !cancelled.load(); slept += 50) {
     std::this_thread::sleep_for(std::chrono::milliseconds(std::min(50, ms - slept)));
   }
 }
 
-double spread_of(const std::vector<std::int64_t>& runs) {
-  if (runs.empty()) return 0.0;
-  const auto [lo, hi] = std::minmax_element(runs.begin(), runs.end());
-  const std::int64_t med = median(runs);
+double spread_of(const std::vector<std::int64_t>& values) {
+  if (values.empty()) return 0.0;
+  const auto [lo, hi] = std::minmax_element(values.begin(), values.end());
+  const std::int64_t med = median(values);
   return med > 0 ? static_cast<double>(*hi - *lo) / static_cast<double>(med) : 0.0;
 }
 
-// 各回 (本計測) の実効クロック = 前後の推定値のスレッド平均。その中央値
-double test_ghz(const TestResult& r) {
-  std::vector<double> per_run;
-  for (const auto& d : r.run_details) {
-    if (d.warmup) continue;
-    std::vector<double> v;
-    for (const auto& w : d.telemetry.workers) {
-      v.push_back(w.ghz_before);
-      v.push_back(w.ghz_after);
-    }
-    const double g = mean_positive(v);
-    if (g > 0) per_run.push_back(g);
+// テストの実効クロック = 計測区間の前後の推定値 (全ワーカー) のうち、正の値の平均。
+// マルチでは、状態の指標に使わない (docs/DESIGN.md §4-Q3)
+double test_ghz(const std::vector<WorkerTelemetry>& workers) {
+  std::vector<double> v;
+  for (const auto& w : workers) {
+    v.push_back(w.ghz_before);
+    v.push_back(w.ghz_after);
   }
-  if (per_run.empty()) return 0.0;
-  std::sort(per_run.begin(), per_run.end());
-  return per_run[per_run.size() / 2];
+  return mean_positive(v);
 }
 
 struct PhasePlan {
@@ -146,25 +139,29 @@ struct PhasePlan {
 }  // namespace
 
 SuiteResult Runner::run(const ProgressCallback& progress) {
-  return run_impl([this] { return create_default_suite(config_); }, progress, kWarmupRuns, kMeasuredRuns,
+  return run_impl([this] { return create_default_suite(config_); }, progress, kWarmupWindows, kMeasuredWindows,
                   /*full_procedure=*/true, config_.diagnostics);
 }
 
 std::string Runner::run_json(const ProgressCallback& progress) { return to_json(run(progress)); }
 
 SuiteResult Runner::run_with_factory(const SuiteFactory& factory, const ProgressCallback& progress) {
-  return run_impl(factory, progress, kWarmupRuns, kMeasuredRuns, /*full_procedure=*/true, /*diagnostics=*/false);
+  return run_impl(factory, progress, kWarmupWindows, kMeasuredWindows, /*full_procedure=*/true,
+                  /*diagnostics=*/false);
 }
 
-SuiteResult Runner::run_tests(std::vector<TestPtr> tests, const ProgressCallback& progress,
-                              int warmup_runs, int measured_runs) {
+SuiteResult Runner::run_tests(std::vector<TestPtr> tests, const ProgressCallback& progress, int warmup_windows,
+                              int measured_windows) {
   auto shared = std::make_shared<std::vector<TestPtr>>(std::move(tests));
-  return run_impl([shared] { return std::move(*shared); }, progress, warmup_runs, measured_runs,
+  return run_impl([shared] { return std::move(*shared); }, progress, warmup_windows, measured_windows,
                   /*full_procedure=*/false, /*diagnostics=*/false);
 }
 
-SuiteResult Runner::run_impl(const SuiteFactory& factory, const ProgressCallback& progress, int warmup_runs,
-                             int measured_runs, bool full_procedure, bool diagnostics) {
+SuiteResult Runner::run_impl(const SuiteFactory& factory, const ProgressCallback& progress, int warmup_windows,
+                             int measured_windows, bool full_procedure, bool diagnostics) {
+  // 計測スレッドの設定を core の 1 か所にする (iOS は QoS を USER_INITIATED。Android / Linux は何もしない。
+  // docs/PHASE1_PLAN.md P3.12)。ワーカーのスレッドは WorkerPool が同じ設定にする
+  platform::configure_benchmark_thread();
   const std::int64_t suite_t0 = now_ns();
   const RunPolicy& policy = config_.policy;
   SuiteResult suite;
@@ -172,11 +169,14 @@ SuiteResult Runner::run_impl(const SuiteFactory& factory, const ProgressCallback
   suite.started_utc = platform::utc_timestamp();
   suite.build = current_build_info();
   suite.device = config_.device;
-  suite.warmup_runs = warmup_runs;
-  suite.measured_runs = measured_runs;
+  suite.warmup_windows = warmup_windows;
+  suite.measured_windows = measured_windows;
   suite.logical_cores = logical_core_count();
   suite.topology = platform::read_cpu_topology(suite.logical_cores);
   suite.diagnostics_enabled = diagnostics;
+  suite.recheck.max_per_attempt = policy.max_rechecks;
+  suite.recheck.interval_ms = policy.check_interval_ms;
+  suite.recheck.budget_ms = policy.recheck_budget_ms;
   {
     std::lock_guard<std::mutex> lock(input_mutex_);
     running_ = true;
@@ -200,12 +200,13 @@ SuiteResult Runner::run_impl(const SuiteFactory& factory, const ProgressCallback
   } else {
     plans.push_back({kPhasePeak, false, false});
   }
+  // 開始のタッチ直後のクロック、開始待ち、基準クロック (docs/DESIGN.md §5.5 手順 1〜3)。ピーク段階があるときだけ
+  const bool start_procedure = full_procedure && policy.peak_phase;
 
   // 段階ごとにテストを作る (同じ定義のテストを別インスタンスで測る)
   std::vector<std::vector<TestPtr>> phase_tests;
   for (size_t i = 0; i < plans.size(); ++i) phase_tests.push_back(factory());
 
-  const int runs_per_test = warmup_runs + measured_runs;
   const auto clusters = detail::cpu_clusters(suite.topology, suite.logical_cores);
   // 診断のクロック比較は、ピーク段階の確認と同じ休みと負荷の長さで行う (判定には使わない)
   detail::DiagnosticsOptions diag_options;
@@ -215,9 +216,10 @@ SuiteResult Runner::run_impl(const SuiteFactory& factory, const ProgressCallback
   p.total_steps = 0;
   for (size_t i = 0; i < plans.size(); ++i) {
     const int n = static_cast<int>(phase_tests[i].size());
-    p.total_steps += n * runs_per_test + (plans[i].gate ? n : 0) + (plans[i].precondition ? 1 : 0);
+    // テストごとに: 回復待ち 1 (peak) + 計測 1。段階ごとに: 事前負荷 1 (sustained)
+    p.total_steps += n * (1 + (plans[i].gate ? 1 : 0)) + (plans[i].precondition ? 1 : 0);
   }
-  if (full_procedure) p.total_steps += 1;  // 基準クロックの測定
+  if (start_procedure) p.total_steps += 3;  // 開始のタッチ直後のクロック、開始待ち、基準クロック
   if (diagnostics) p.total_steps += detail::diagnostics_steps(clusters.size(), diag_options);
 
   auto report = [&] {
@@ -226,15 +228,42 @@ SuiteResult Runner::run_impl(const SuiteFactory& factory, const ProgressCallback
 
   // 状態判定・事前負荷用のスレッドプール (計測区間では使わない)
   std::unique_ptr<detail::WorkerPool> load_pool;
-  if (full_procedure) {
-    load_pool = std::make_unique<detail::WorkerPool>(ctx.threads);
+  if (full_procedure) load_pool = std::make_unique<detail::WorkerPool>(ctx.threads);
+
+  if (start_procedure) {
+    // 1. 開始のタッチ直後のクロック (記録するだけ)
     p.phase = "prepare";
+    p.test_id = "start_touch";
+    p.test_name = "Measuring clock after the start touch";
+    report();
+    suite.start_touch_ghz = loaded_probe(*load_pool, policy.probe_load_ms);
+    ++p.step;
+    // 2. 開始待ち: 負荷をかけずに待つ。1 秒ごとに進捗を通知する
+    p.phase = "start_wait";
+    p.test_id = "start_wait";
+    p.test_name = "Waiting before the baseline clock (put the device down and do not touch the screen)";
+    p.wait_limit_ms = policy.start_wait_ms;
+    suite.start_wait_ms = policy.start_wait_ms;
+    for (int elapsed = 0; elapsed < policy.start_wait_ms && !stop_.load();) {
+      p.wait_ms = elapsed;
+      report();
+      const int chunk = std::min(1000, policy.start_wait_ms - elapsed);
+      sleep_ms(chunk, stop_);
+      elapsed += chunk;
+    }
+    p.wait_ms = -1;
+    p.wait_limit_ms = -1;
+    ++p.step;
+    // 3. 基準クロック (回復の判定の基準)
+    p.phase = "prepare";
+    p.test_id = "baseline";
     p.test_name = "Measuring baseline clock";
     report();
-    suite.baseline_ghz = loaded_probe(*load_pool, policy.probe_load_ms);
+    if (!stop_.load()) suite.baseline_ghz = loaded_probe(*load_pool, policy.probe_load_ms);
     ++p.step;
   }
 
+  const int windows_per_run = warmup_windows + measured_windows;
   bool aborted = false;
   for (size_t pi = 0; pi < plans.size() && !aborted && !stop_.load(); ++pi) {
     const PhasePlan& plan = plans[pi];
@@ -243,12 +272,14 @@ SuiteResult Runner::run_impl(const SuiteFactory& factory, const ProgressCallback
     p.test_count = static_cast<int>(tests.size());
     p.test_index = 0;
     p.wait_ms = -1;
+    p.wait_limit_ms = -1;
     p.attempt = 1;
 
     // sustained: 全コアに負荷をかけ、クロックが落ち着くまで続ける
     if (plan.precondition && load_pool) {
       p.test_id = "precondition";
       p.test_name = "Preconditioning (all-core load)";
+      p.wait_limit_ms = policy.precondition_max_ms;
       double prev = 0.0;
       int elapsed = 0;
       while (!stop_.load()) {
@@ -267,6 +298,7 @@ SuiteResult Runner::run_impl(const SuiteFactory& factory, const ProgressCallback
       }
       suite.precondition.ms = elapsed;
       p.wait_ms = -1;
+      p.wait_limit_ms = -1;
       ++p.step;
     }
 
@@ -276,8 +308,10 @@ SuiteResult Runner::run_impl(const SuiteFactory& factory, const ProgressCallback
     for (size_t ti = 0; ti < tests.size() && !stop_.load(); ++ti) {
       BenchmarkTest& test = *tests[ti];
       const TestInfo info = test.info();
+      const std::int64_t window_ns = static_cast<std::int64_t>(info.window_ms) * 1'000'000;
       p.test_index = static_cast<int>(ti);
       p.test_id = info.id;
+      p.test_name = info.name;
       const int step_at_test_start = p.step;
       // このテストのタッチの数: 最初の休みの開始から、最後の計測の終わりまで (どちらも計測区間の外で読む)
       const int touches_at_test_start = touch_count();
@@ -285,115 +319,153 @@ SuiteResult Runner::run_impl(const SuiteFactory& factory, const ProgressCallback
 
       TestResult best;
       bool have_best = false;
+      size_t best_index = 0;
+      std::vector<AttemptRecord> log;
       int attempts = 0;
       for (int attempt = 1; attempt <= 1 + policy.max_retries && !stop_.load(); ++attempt) {
         attempts = attempt;
         p.attempt = attempt;
         p.step = step_at_test_start;
+        AttemptRecord rec;
+        rec.attempt = attempt;
+        const int touches_at_attempt_start = touch_count();
 
-        // peak: 状態の回復を待つ (最低 min_rest、以後 check_interval ごとに確認)
+        // peak: 状態の回復を待つ (docs/DESIGN.md §5.5 手順 4〜7。docs/PHASE1_PLAN.md P3.8)
         int waited = -1;
         bool recovered = true;
+        bool budget_exhausted = false;
         double recovery_ghz = 0.0;
         if (plan.gate && load_pool) {
-          p.test_name = info.name;
           waited = 0;
           recovered = false;
           p.wait_ms = 0;
+          p.wait_limit_ms = policy.min_rest_ms + policy.max_rechecks * policy.check_interval_ms;
           report();
-          sleep_ms(policy.min_rest_ms, stop_);
+          sleep_ms(policy.min_rest_ms, stop_);  // 4. 最低の休み
           waited = policy.min_rest_ms;
+          int rechecks = 0;
           while (!stop_.load()) {
-            recovery_ghz = loaded_probe(*load_pool, policy.probe_load_ms);
+            recovery_ghz = loaded_probe(*load_pool, policy.probe_load_ms);  // 5. 確認
+            rec.check_ghz.push_back(recovery_ghz);
             if (suite.baseline_ghz <= 0 || recovery_ghz >= suite.baseline_ghz * policy.recovered_ratio) {
               recovered = true;
               break;
             }
-            if (waited >= policy.max_wait_ms) break;
+            if (rechecks >= policy.max_rechecks) break;  // 6. テストごとの上限
+            // 7. ピーク段階の合計の上限 (確かめ直しの前の休みだけを数える。測り直しの回も同じ上限から使う)
+            if (suite.recheck.used_ms + policy.check_interval_ms > policy.recheck_budget_ms) {
+              budget_exhausted = true;
+              suite.recheck.exhausted = true;
+              break;
+            }
             p.wait_ms = waited;
             report();
             sleep_ms(policy.check_interval_ms, stop_);
             waited += policy.check_interval_ms;
+            suite.recheck.used_ms += policy.check_interval_ms;
+            ++rechecks;
           }
           p.wait_ms = -1;
+          p.wait_limit_ms = -1;
           ++p.step;
         }
+        rec.wait_ms = waited;
+        rec.recovered = recovered;
+        rec.recheck_budget_exhausted = budget_exhausted;
 
         TestResult r;
         r.id = info.id;
         r.name = info.name;
         r.category = info.category;
-        r.reference_ns = info.reference_ns;
+        r.window_ms = info.window_ms;
+        r.reference_ns_per_unit = info.reference_ns_per_unit;
         r.phase = plan.name;
         r.wait_ms = waited;
         r.recovered = recovered;
         r.recovery_ghz = recovery_ghz;
-        p.test_name = info.name;
+        r.check_ghz = rec.check_ghz;
+        r.recheck_budget_exhausted = budget_exhausted;
 
-        bool all_match = true;
+        WindowedRun run;
+        RunTelemetry telemetry;
         bool completed = false;
         try {
           test.setup(ctx);
           r.threads = test.threads_used();
           r.expected_checksum = test.expected_checksum();  // setup 後に確定する
           r.conditions_before = probe_conditions();
-          int run = 0;
-          for (; run < runs_per_test; ++run) {
-            if (stop_.load()) break;
-            p.warmup = run < warmup_runs;
-            report();
-
-            RunDetail detail;
-            detail.warmup = run < warmup_runs;
+          if (!stop_.load()) report();  // この回で 1 回だけ (6 つの窓の間は通知しない)
+          if (!stop_.load()) {
             test.before_run();  // クロック推定 (計測区間外)
-            detail.cpu_cap_khz = platform::read_cpu_cap_khz(suite.logical_cores);
-            detail.cpu_khz_before = platform::read_cpu_cur_khz(suite.logical_cores);
-
+            r.cpu_cap_khz = platform::read_cpu_cap_khz(suite.logical_cores);
+            r.cpu_khz_before = platform::read_cpu_cur_khz(suite.logical_cores);
             const std::int64_t start = now_ns();
-            const std::uint64_t checksum = test.run_once();
-            const std::int64_t elapsed = now_ns() - start;
-
-            detail.cpu_khz_after = platform::read_cpu_cur_khz(suite.logical_cores);
+            run = test.run_windows(window_ns, warmup_windows, measured_windows);  // 約 1.2 秒。途中で何も挟まない
+            r.cpu_khz_after = platform::read_cpu_cur_khz(suite.logical_cores);
             test.after_run();  // クロック推定 (計測区間外)
-            detail.ns = elapsed;
-            detail.t_start_ms = (start - suite_t0) / 1'000'000;
-            detail.telemetry = test.take_telemetry();
-            r.run_details.push_back(std::move(detail));
-
-            r.checksum = checksum;
-            if (checksum != r.expected_checksum) all_match = false;
-            if (run < warmup_runs) {
-              if (run == 0) r.warmup_ns = elapsed;
-            } else {
-              r.runs_ns.push_back(elapsed);
-            }
+            telemetry = test.take_telemetry();
+            r.checksum = test.observed_checksum();
+            r.t_start_ms = (start - suite_t0) / 1'000'000;
+            touches_at_last_run_end = touch_count();
+            completed = true;
             ++p.step;
           }
-          touches_at_last_run_end = touch_count();
-          completed = run == runs_per_test;
           r.conditions_after = probe_conditions();
           test.teardown();
         } catch (const std::exception& e) {
           r.error = e.what();
-          all_match = false;
         } catch (...) {
           r.error = "unknown error";
-          all_match = false;
         }
 
         if (!completed && r.error.empty()) break;  // 中断
 
-        r.median_ns = median(r.runs_ns);
-        r.valid = all_match && completed;
-        r.score = r.valid ? compute_score(r.reference_ns, r.median_ns) : 0.0;
-        r.spread = spread_of(r.runs_ns);
+        // 窓ごとの値 (P3.2 の 5・6 は run_windows の中で計算済み)
+        std::vector<std::int64_t> measured_ns;
+        bool zero_window = false;
+        for (size_t k = 0; k < run.windows.size(); ++k) {
+          const WindowOutput& o = run.windows[k];
+          WindowRecord w;
+          w.warmup = static_cast<int>(k) < warmup_windows;
+          w.units = o.units;
+          w.ns_per_unit = o.ns_per_unit;
+          w.units_per_sec = o.units_per_sec;
+          if (k < telemetry.windows.size()) w.workers = telemetry.windows[k];
+          r.windows.push_back(std::move(w));
+          if (!r.windows.back().warmup) {
+            measured_ns.push_back(o.ns_per_unit);
+            rec.ns_per_unit.push_back(o.ns_per_unit);
+            rec.units.push_back(o.units);
+            if (o.ns_per_unit <= 0) zero_window = true;
+          }
+        }
+        if (completed && r.error.empty() && static_cast<int>(run.windows.size()) != windows_per_run) {
+          r.error = "window count mismatch (expected " + std::to_string(windows_per_run) + ", got " +
+                    std::to_string(run.windows.size()) + ")";
+        }
+        r.workers = telemetry.workers;
+        r.checksum_ok = run.checksum_ok;
+        r.median_ns_per_unit = median(measured_ns);
+        // 有効: 照合が通った、最後まで完了した、本計測の窓に 0 がない (窓の数が合わなければ error が入る)
+        r.valid = r.error.empty() && completed && run.checksum_ok && !zero_window && !measured_ns.empty();
+        r.score = r.valid ? compute_score(r.reference_ns_per_unit, r.median_ns_per_unit) : 0.0;
+        r.spread = spread_of(measured_ns);
         r.stable = r.valid && r.spread <= policy.stable_spread;
-        r.ghz = test_ghz(r);
+        r.ghz = test_ghz(r.workers);
+
+        rec.valid = r.valid;
+        rec.stable = r.stable;
+        rec.spread = r.spread;
+        rec.median_ns_per_unit = r.median_ns_per_unit;
+        rec.touches = touches_at_last_run_end - touches_at_attempt_start;
+        rec.t_start_ms = r.t_start_ms;
+        log.push_back(std::move(rec));
 
         // 最も安定していた回 (spread が最小) を採用する
         if (!have_best || (r.valid && !best.valid) || (r.valid == best.valid && r.spread < best.spread)) {
           best = std::move(r);
           have_best = true;
+          best_index = log.size() - 1;
         }
         if (best.stable || !best.error.empty() || !full_procedure) break;
       }
@@ -402,8 +474,10 @@ SuiteResult Runner::run_impl(const SuiteFactory& factory, const ProgressCallback
         aborted = true;
         break;
       }
+      log[best_index].adopted = true;
       best.attempts = attempts;
       best.touches = touches_at_last_run_end - touches_at_test_start;
+      best.attempt_log = std::move(log);
       phase_valid = phase_valid && best.valid;
       phase_stable = phase_stable && best.stable;
       scores.push_back(best.score);
@@ -426,13 +500,13 @@ SuiteResult Runner::run_impl(const SuiteFactory& factory, const ProgressCallback
     p.test_count = 0;
     p.test_id = "diagnostics";
     p.wait_ms = -1;
+    p.wait_limit_ms = -1;
     p.attempt = 1;
     suite.diagnostics.conditions_before = probe_conditions();
     try {
       detail::run_diagnostics(ctx.threads, suite.topology, clusters, diag_options, stop_,
-                              [&](const std::string& label, bool warmup) {
+                              [&](const std::string& label) {
                                 p.test_name = label;
-                                p.warmup = warmup;
                                 report();
                                 ++p.step;
                               },
@@ -467,8 +541,8 @@ SuiteResult Runner::run_impl(const SuiteFactory& factory, const ProgressCallback
   for (const auto& part : suite.summary_parts) suite.summary_text += part;
 
   p.step = p.total_steps;
-  p.warmup = false;
   p.wait_ms = -1;
+  p.wait_limit_ms = -1;
   if (!stopped) report();
   return suite;
 }

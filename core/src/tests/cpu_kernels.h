@@ -1,11 +1,8 @@
-// CPU テストのカーネル。
+// CPU テストのカーネルの関数。固定時間方式の単位 (TimedKernel) は timed_kernels.h にある。
 #pragma once
 
 #include <cstdint>
-#include <memory>
 #include <vector>
-
-#include "unit_based_test.h"
 
 namespace mb::detail {
 
@@ -30,21 +27,6 @@ std::uint64_t count_primes_segmented(std::uint32_t limit, std::uint32_t segment_
 // 検証用の素朴な篩
 std::uint64_t count_primes_simple(std::uint32_t limit);
 
-class SieveKernel final : public UnitKernel {
- public:
-  explicit SieveKernel(std::uint32_t limit = kSieveLimit, std::uint64_t expected = kSievePrimeCount)
-      : limit_(limit), expected_(expected) {}
-  void prepare(int workers) override;
-  std::uint64_t run_unit(int worker) override;
-  std::uint64_t unit_checksum() const override { return expected_; }
-  void release() override { scratch_.clear(); }
-
- private:
-  std::uint32_t limit_;
-  std::uint64_t expected_;
-  std::vector<SieveScratch> scratch_;
-};
-
 // ---- 浮動小数点: 行列積 (double, ブロック化) -----------------------------------
 //
 // 行列要素は小さな整数値を double で表したもの。積和が全て 2^53 未満の整数に
@@ -61,20 +43,5 @@ std::uint64_t matmul_checksum(const double* c, int n);
 // A, B の内容から重み付き総和の正解を O(n^2) で求める
 std::uint64_t matmul_expected_checksum(const double* a, const double* b, int n);
 void matmul_fill_inputs(double* a, double* b, int n);
-
-class MatmulKernel final : public UnitKernel {
- public:
-  explicit MatmulKernel(int n = kMatmulSize) : n_(n) {}
-  void prepare(int workers) override;
-  std::uint64_t run_unit(int worker) override;
-  std::uint64_t unit_checksum() const override { return expected_; }
-  void release() override;
-
- private:
-  int n_;
-  std::uint64_t expected_ = 0;
-  std::vector<double> a_, b_;           // 全ワーカーで共有 (読み取り専用)
-  std::vector<std::vector<double>> c_;  // ワーカーごとの出力
-};
 
 }  // namespace mb::detail

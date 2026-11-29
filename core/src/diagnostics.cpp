@@ -10,6 +10,8 @@
 #include "mobilebench/runner.h"
 #include "platform.h"
 #include "tests/cpu_kernels.h"
+#include "tests/timed_kernels.h"
+#include "tests/timed_unit_test.h"
 #include "worker_pool.h"
 
 namespace mb::detail {
@@ -18,44 +20,46 @@ namespace {
 
 constexpr int kSizes[] = {64, 128, 192, 256, 384, 576, 768};
 constexpr size_t kSizeCount = sizeof(kSizes) / sizeof(kSizes[0]);
-constexpr double kStFlopsPerRun = 4e8;  // シングル 1 回あたりの演算量 (約 0.4 GFLOP)
-constexpr int kMtFactor = 8;            // マルチはシングルの 8 倍の総処理量
-constexpr int kWarmup = 1;
-constexpr int kRuns = 3;
+// 行列サイズの掃引の窓 (診断だけの値。docs/PHASE1_PLAN.md P3.13 (3))
+constexpr int kSweepWarmupWindows = 1;
+constexpr int kSweepMeasuredWindows = 3;
 
 constexpr int kBoostIdleMs[] = {1000, 4000};  // 休止時間
 constexpr int kBoostLoadMs = 2000;            // 連続負荷の長さ
 constexpr size_t kBoostCount = sizeof(kBoostIdleMs) / sizeof(kBoostIdleMs[0]);
 
 // クラスタ別の計測。各カーネルを 1 スレッドと N スレッド (コアごとに 1 本) で測る。
-// units は 1 スレッドあたりの単位数 (この前にウォームアップを 1 単位行う)
+// units は 1 スレッドあたりの単位数 (この前にウォームアップを行う。matmul576p は 81 片、ほかは 1 単位)
 struct ClusterSpec {
   const char* kernel;
   int units;
 };
 constexpr ClusterSpec kClusterSpecs[] = {
-    {"sieve", 6},        // 現行のスコア対象の単位 (上限 4000 万)。約 0.2〜0.35 秒
-    {"matmul128", 300},  // キャッシュに収まるサイズ。約 0.1〜0.3 秒
-    {"sieve1m", 60},     // 固定時間方式の単位の案 (上限 100 万。§6 V21)。約 0.1〜0.25 秒 (見込み)
-    {"matmul576", 3},    // 現行のスコア対象の単位 (n=576)。81 等分の案の元 (§6 V21)。遅いコアで約 2 秒 (見込み)
+    {"sieve", 6},         // 0.2.x のスコア対象の単位 (上限 4000 万)。ビルドの間の比較 (§6 V24)
+    {"matmul128", 300},   // 0.2.x と同じ処理 (n=128 の 1 回)。同上
+    {"sieve1m", 60},      // スコア対象の単位 (上限 100 万)。規則 4・5 の確認 (§6 V21)
+    {"matmul576p", 243},  // スコア対象の単位 (n=576 の 1 片)。行列積 3 回ぶん。max が片の最大時間 (§1.8 (1))
 };
 constexpr size_t kClusterSpecCount = sizeof(kClusterSpecs) / sizeof(kClusterSpecs[0]);
 constexpr int kMeasuresPerCluster = static_cast<int>(kClusterSpecCount) * 2;  // 1T と NT
 
-constexpr std::uint32_t kSieve1mLimit = 1'000'000;
-constexpr std::uint64_t kSieve1mPrimeCount = 78'498;  // pi(1,000,000)。ユニットテストで素朴な篩と照合する
-
-// kernel 名から、カーネルと 1 単位の浮動小数点演算数 (行列積以外は 0) を作る
-std::unique_ptr<UnitKernel> make_cluster_kernel(const std::string& name, double& flops_per_unit) {
+// kernel 名から、カーネル、1 単位の浮動小数点演算数 (行列積以外は 0)、既定のウォームアップの単位数を作る
+std::unique_ptr<TimedKernel> make_cluster_kernel(const std::string& name, double& flops_per_unit, int& warmup) {
   flops_per_unit = 0.0;
-  if (name == "sieve") return std::make_unique<SieveKernel>();
-  if (name == "sieve1m") return std::make_unique<SieveKernel>(kSieve1mLimit, kSieve1mPrimeCount);
-  int n = 0;
-  if (name == "matmul128") n = 128;
-  if (name == "matmul576") n = kMatmulSize;
-  if (n == 0) return nullptr;
-  flops_per_unit = 2.0 * n * n * static_cast<double>(n);
-  return std::make_unique<MatmulKernel>(n);
+  warmup = 1;
+  if (name == "sieve") return std::make_unique<SieveTimedKernel>(kSieveLimit, kSievePrimeCount);
+  if (name == "sieve1m") return std::make_unique<SieveTimedKernel>(kSieveUnitLimit, kSieveUnitPrimeCount);
+  if (name == "matmul128") {
+    const int n = 128;
+    flops_per_unit = 2.0 * n * n * static_cast<double>(n);
+    return std::make_unique<MatmulWholeKernel>(n);
+  }
+  if (name == "matmul576p") {
+    flops_per_unit = 2.0 * kMatmulBlock * kMatmulBlock * static_cast<double>(kMatmulSize);
+    warmup = kMatmulPieceCount;  // 行列積 1 回ぶん
+    return std::make_unique<MatmulPieceKernel>(kMatmulSize);
+  }
+  return nullptr;
 }
 
 void sleep_ms(int ms, const std::atomic<bool>& cancelled) {
@@ -69,36 +73,6 @@ std::int64_t now_ns() {
       .count();
 }
 
-struct Measured {
-  std::vector<std::int64_t> runs_ns;
-  bool valid = true;
-  std::vector<WorkerTelemetry> workers;
-};
-
-Measured measure(int n, int units, int threads, bool multithread, const std::atomic<bool>& cancelled,
-                 const StepCallback& on_step) {
-  Measured m;
-  UnitBasedTest test({"diag.matmul", "diag", "diag", 1}, std::make_unique<MatmulKernel>(n), units, multithread);
-  test.enable_inload_probe(true);
-  TestContext ctx;
-  ctx.threads = threads;
-  test.setup(ctx);
-  const std::string label = "Diagnostics: matmul n=" + std::to_string(n) + (multithread ? " (multi)" : " (single)");
-  for (int r = 0; r < kWarmup + kRuns && !cancelled.load(); ++r) {
-    on_step(label, r < kWarmup);
-    test.before_run();
-    const std::int64_t t0 = now_ns();
-    const std::uint64_t checksum = test.run_once();
-    const std::int64_t elapsed = now_ns() - t0;
-    test.after_run();
-    if (checksum != test.expected_checksum()) m.valid = false;
-    if (r >= kWarmup) m.runs_ns.push_back(elapsed);
-    m.workers = test.take_telemetry().workers;
-  }
-  test.teardown();
-  return m;
-}
-
 double average_load_ghz(const std::vector<WorkerTelemetry>& workers) {
   double sum = 0.0;
   int n = 0;
@@ -109,6 +83,52 @@ double average_load_ghz(const std::vector<WorkerTelemetry>& workers) {
     }
   }
   return n > 0 ? sum / n : 0.0;
+}
+
+double median_of(std::vector<double> v) {
+  if (v.empty()) return 0.0;
+  std::sort(v.begin(), v.end());
+  const size_t n = v.size();
+  return n % 2 == 1 ? v[n / 2] : (v[n / 2 - 1] + v[n / 2]) / 2.0;
+}
+
+// 行列サイズの掃引の 1 回 (シングルまたはマルチ)。GFLOPS は本計測の窓の (単位/秒) の中央値から求める
+struct SweepMeasured {
+  double gflops = 0.0;
+  bool valid = false;
+  std::vector<WorkerTelemetry> workers;
+  std::vector<int> cpus;  // ワーカー 0 が本計測の窓で動いた CPU
+};
+
+SweepMeasured sweep_measure(int n, int threads, bool multithread, int window_ms) {
+  SweepMeasured m;
+  TimedUnitTest test(std::make_unique<MatmulPieceKernel>(n), multithread);
+  test.enable_inload_probe(true);
+  TestContext ctx;
+  ctx.threads = threads;
+  test.setup(ctx);
+  const WindowedRun run =
+      test.run_windows(static_cast<std::int64_t>(window_ms) * 1'000'000, kSweepWarmupWindows, kSweepMeasuredWindows);
+  std::vector<double> rates;
+  bool zero = false;
+  for (size_t k = kSweepWarmupWindows; k < run.windows.size(); ++k) {
+    rates.push_back(run.windows[k].units_per_sec);
+    if (run.windows[k].ns_per_unit <= 0) zero = true;
+  }
+  const double flops_per_unit = 2.0 * kMatmulBlock * kMatmulBlock * static_cast<double>(n);
+  m.gflops = flops_per_unit * median_of(rates) / 1e9;
+  m.valid = run.checksum_ok && !zero && rates.size() == static_cast<size_t>(kSweepMeasuredWindows);
+  const RunTelemetry tel = test.take_telemetry();
+  m.workers = tel.workers;
+  for (size_t k = kSweepWarmupWindows; k < tel.windows.size(); ++k) {
+    if (tel.windows[k].empty()) continue;
+    for (int c : tel.windows[k].front().cpus) {
+      if (std::find(m.cpus.begin(), m.cpus.end(), c) == m.cpus.end()) m.cpus.push_back(c);
+    }
+  }
+  std::sort(m.cpus.begin(), m.cpus.end());
+  test.teardown();
+  return m;
 }
 
 }  // namespace
@@ -131,7 +151,7 @@ std::vector<std::vector<int>> cpu_clusters(const CpuTopology& t, int cpu_count) 
 int diagnostics_steps(size_t cluster_count, const DiagnosticsOptions& options) {
   const size_t groups = std::max<size_t>(cluster_count, 1);
   return static_cast<int>(kBoostCount + static_cast<size_t>(std::max(options.probe_samples, 0)) +
-                          groups * kMeasuresPerCluster + kSizeCount * 2 * (kWarmup + kRuns));
+                          groups * kMeasuresPerCluster + kSizeCount * 2);
 }
 
 int clock_probe_inload_at_ms(int load_ms) { return std::max(load_ms - 15, load_ms / 2); }
@@ -168,7 +188,7 @@ ClockProbeComparison run_clock_probe_comparison(int threads, int samples, int re
   std::vector<double> inload(static_cast<size_t>(out.workers));
   const std::int64_t t0 = now_ns();
   for (int i = 0; i < samples && !cancelled.load(); ++i) {
-    on_step("Diagnostics: clock probe " + std::to_string(i + 1) + "/" + std::to_string(samples), false);
+    on_step("Diagnostics: clock probe " + std::to_string(i + 1) + "/" + std::to_string(samples));
     sleep_ms(rest_ms, cancelled);
     if (cancelled.load()) break;
     ClockProbeSample s;
@@ -197,8 +217,9 @@ BoostTrace run_boost_trace(int idle_ms, int load_ms, const std::atomic<bool>& ca
   for (int slept = 0; slept < idle_ms && !cancelled.load(); slept += 50) {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
-  SieveKernel kernel;
+  SieveTimedKernel kernel(kSieveLimit, kSievePrimeCount);  // 0.2.x と同じ単位 (上限 4000 万)
   kernel.prepare(1);
+  kernel.begin(0);
   const std::int64_t start = now_ns();
   while (!cancelled.load()) {
     const std::int64_t t0 = now_ns();
@@ -217,27 +238,29 @@ BoostTrace run_boost_trace(int idle_ms, int load_ms, const std::atomic<bool>& ca
 }
 
 ClusterMeasure run_cluster_measure(const std::string& kernel_name, const std::vector<std::vector<int>>& masks,
-                                   int units_per_thread) {
+                                   int units_per_thread, int warmup_units) {
   ClusterMeasure m;
   m.kernel = kernel_name;
   m.threads = static_cast<int>(masks.size());
   m.units_per_thread = units_per_thread;
   double flops_per_unit = 0.0;
-  std::unique_ptr<UnitKernel> kernel = make_cluster_kernel(kernel_name, flops_per_unit);
+  int default_warmup = 1;
+  std::unique_ptr<TimedKernel> kernel = make_cluster_kernel(kernel_name, flops_per_unit, default_warmup);
   if (!kernel) {
     m.error = "unknown kernel";
     return m;
   }
+  const int warmup = warmup_units >= 0 ? warmup_units : default_warmup;
   const bool is_matmul = flops_per_unit > 0;
   kernel->prepare(m.threads);
 
   struct alignas(64) PerThread {
     double ms_sum = 0.0;
+    std::int64_t max_ns = 0;
     double ghz_sum = 0.0;
     int ghz_count = 0;
     std::uint64_t cpu_mask = 0;
     bool pinned = false;
-    bool checksum_ok = true;
   };
   std::vector<PerThread> per(static_cast<size_t>(m.threads));
   std::atomic<int> ready{0};
@@ -250,32 +273,34 @@ ClusterMeasure run_cluster_measure(const std::string& kernel_name, const std::ve
       platform::configure_benchmark_thread();
       ready.fetch_add(1);
       while (!go.load()) std::this_thread::yield();
-      kernel->run_unit(i);  // ウォームアップ
+      kernel->begin(i);
+      for (int u = 0; u < warmup; ++u) kernel->run_unit(i);  // ウォームアップ
       std::int64_t last_probe = 0;
       for (int u = 0; u < units_per_thread; ++u) {
         const int cpu = platform::current_cpu();
         if (cpu >= 0 && cpu < 64) r.cpu_mask |= std::uint64_t{1} << cpu;
         const std::int64_t t0 = now_ns();
-        const std::uint64_t cs = kernel->run_unit(i);
+        kernel->run_unit(i);
         const std::int64_t t1 = now_ns();
-        if (cs != kernel->unit_checksum()) r.checksum_ok = false;
         r.ms_sum += static_cast<double>(t1 - t0) / 1e6;
+        r.max_ns = std::max(r.max_ns, t1 - t0);
         if (t1 - last_probe >= 5'000'000) {
           r.ghz_sum += quick_clock_ghz();
           ++r.ghz_count;
           last_probe = now_ns();
         }
       }
+      kernel->finish(i);  // 途中の行列積を完了させて照合する (計測の外)
     });
   }
   while (ready.load() < m.threads) std::this_thread::yield();
   go.store(true);
   for (auto& t : threads) t.join();
-  kernel->release();
 
   double ms_total = 0.0, ghz_total = 0.0;
   int ghz_threads = 0;
   bool all_pinned = true;
+  bool checksum_ok = true;
   std::uint64_t mask = 0;
   for (size_t i = 0; i < per.size(); ++i) {
     const auto& r = per[i];
@@ -287,8 +312,9 @@ ClusterMeasure run_cluster_measure(const std::string& kernel_name, const std::ve
     }
     const bool honored = r.pinned && r.cpu_mask != 0 && (r.cpu_mask & ~requested) == 0;
     if (r.pinned && !honored) m.error = "pin ignored by OS (ran on other cores)";
-    const double ms = r.ms_sum / units_per_thread;
+    const double ms = units_per_thread > 0 ? r.ms_sum / units_per_thread : 0.0;
     ms_total += ms;
+    m.max_ms_per_unit = std::max(m.max_ms_per_unit, static_cast<double>(r.max_ns) / 1e6);
     if (r.ghz_count > 0) {
       ghz_total += r.ghz_sum / r.ghz_count;
       ++ghz_threads;
@@ -296,10 +322,12 @@ ClusterMeasure run_cluster_measure(const std::string& kernel_name, const std::ve
     if (is_matmul && ms > 0) m.gflops += flops_per_unit / (ms * 1e6);
     all_pinned = all_pinned && honored;
     mask |= r.cpu_mask;
-    if (!r.checksum_ok) m.error = "checksum mismatch";
+    checksum_ok = checksum_ok && kernel->checksum_ok(static_cast<int>(i));
   }
+  kernel->release();
+  if (!checksum_ok) m.error = "checksum mismatch";
   m.pinned = all_pinned;
-  m.ms_per_unit = ms_total / m.threads;
+  m.ms_per_unit = m.threads > 0 ? ms_total / m.threads : 0.0;
   m.ghz_load = ghz_threads > 0 ? ghz_total / ghz_threads : 0.0;
   m.mcycles_per_unit = m.ms_per_unit * m.ghz_load;
   if (is_matmul && m.ghz_load > 0) m.flops_per_cycle = (m.gflops / m.threads) / m.ghz_load;
@@ -310,36 +338,31 @@ ClusterMeasure run_cluster_measure(const std::string& kernel_name, const std::ve
 }
 
 std::vector<MatmulSweepPoint> run_matmul_sweep(int threads, const std::atomic<bool>& cancelled,
-                                               const StepCallback& on_step) {
+                                               const StepCallback& on_step, int window_ms) {
   std::vector<MatmulSweepPoint> points;
   for (int n : kSizes) {
     if (cancelled.load()) break;
-    const double flops_per_unit = 2.0 * n * n * static_cast<double>(n);
     MatmulSweepPoint p;
     p.n = n;
     p.threads = threads;
-    p.st_units = std::max(1, static_cast<int>(std::llround(kStFlopsPerRun / flops_per_unit)));
-    // ワーカー間の偏りを抑えるため、最低でもスレッド数 x 4 単位にする (GFLOPS で比較するので総量が違ってよい)
-    p.mt_units = std::max(p.st_units * kMtFactor, threads * 4);
     const std::int64_t matrix_bytes = static_cast<std::int64_t>(n) * n * static_cast<std::int64_t>(sizeof(double));
     p.st_working_set_bytes = matrix_bytes * 3;
     p.mt_working_set_bytes = matrix_bytes * (2 + threads);
 
-    const Measured st = measure(n, p.st_units, threads, false, cancelled, on_step);
-    const Measured mt = measure(n, p.mt_units, threads, true, cancelled, on_step);
+    on_step("Diagnostics: matmul n=" + std::to_string(n) + " (single)");
+    const SweepMeasured st = sweep_measure(n, threads, false, window_ms);
+    if (cancelled.load()) break;
+    on_step("Diagnostics: matmul n=" + std::to_string(n) + " (multi)");
+    const SweepMeasured mt = sweep_measure(n, threads, true, window_ms);
     if (cancelled.load()) break;
 
-    p.st_runs_ns = st.runs_ns;
-    p.mt_runs_ns = mt.runs_ns;
-    p.st_median_ns = median(st.runs_ns);
-    p.mt_median_ns = median(mt.runs_ns);
-    if (p.st_median_ns > 0) p.st_gflops = flops_per_unit * p.st_units / static_cast<double>(p.st_median_ns);
-    if (p.mt_median_ns > 0) p.mt_gflops = flops_per_unit * p.mt_units / static_cast<double>(p.mt_median_ns);
+    p.st_gflops = st.gflops;
+    p.mt_gflops = mt.gflops;
     p.valid = st.valid && mt.valid;
     p.mt_workers = mt.workers;
     p.st_ghz_load = average_load_ghz(st.workers);
     p.mt_ghz_load = average_load_ghz(mt.workers);
-    if (!st.workers.empty()) p.st_cpus = st.workers.front().cpus;
+    p.st_cpus = st.cpus;
     points.push_back(std::move(p));
   }
   return points;
@@ -351,7 +374,7 @@ void run_diagnostics(int threads, const CpuTopology& topology, const std::vector
   // 1. ブーストの持続 (休止の影響を見るため最初に行う)
   for (int idle : kBoostIdleMs) {
     if (cancelled.load()) return;
-    on_step("Diagnostics: boost trace (idle " + std::to_string(idle) + "ms)", false);
+    on_step("Diagnostics: boost trace (idle " + std::to_string(idle) + "ms)");
     out.boost.push_back(run_boost_trace(idle, kBoostLoadMs, cancelled));
   }
 
@@ -384,17 +407,17 @@ void run_diagnostics(int threads, const CpuTopology& topology, const std::vector
     std::string label = "Diagnostics: cluster cpu" + std::to_string(cpus.front()) + "-" + std::to_string(cpus.back());
     for (const ClusterSpec& spec : kClusterSpecs) {
       if (cancelled.load()) break;
-      on_step(label + " " + spec.kernel + " 1T", false);
+      on_step(label + " " + spec.kernel + " 1T");
       cr.measures.push_back(run_cluster_measure(spec.kernel, one, spec.units));
       if (cancelled.load()) break;
-      on_step(label + " " + spec.kernel + " " + std::to_string(each.size()) + "T", false);
+      on_step(label + " " + spec.kernel + " " + std::to_string(each.size()) + "T");
       cr.measures.push_back(run_cluster_measure(spec.kernel, each, spec.units));
     }
     out.clusters.push_back(std::move(cr));
   }
 
   // 4. 行列サイズの掃引
-  out.matmul_sweep = run_matmul_sweep(threads, cancelled, on_step);
+  out.matmul_sweep = run_matmul_sweep(threads, cancelled, on_step, /*window_ms=*/200);
 }
 
 }  // namespace mb::detail

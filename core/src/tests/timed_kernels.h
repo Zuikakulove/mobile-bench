@@ -3,13 +3,7 @@
 // 1 単位は、最も遅いコアで窓の 1/20 以下、最も速いコアで 100 µs 以上の大きさにする (§4-Q5 の規則 4・5)。
 // 照合はカーネルの中で行い、テストは「全部合ったか」だけを受け取る (docs/PHASE1_PLAN.md P3.3)。
 //
-// 現行の UnitKernel (unit_based_test.h) は、スコア対象の手順が使っているので残してある。
-// 固定時間方式への切り替え (0.3.0) で、こちらに一本化する。
-//
-// このファイルと timed_kernels.cpp は、切り替えまで、アプリのどこからも参照されない。
-// 既存のソース (cpu_kernels.h、cpu_matmul.cpp、cpu_sieve.cpp) には手を入れていない。
-// 0.2.2 のままのビルドで、スコア対象のカーネルの機械語と位置が変わらないようにするためである
-// (位置が変わると、遅いコアの篩が約 3 割動いた例がある。docs/DESIGN.md §1.8 (4))。
+// 0.3.0 で、スコア対象の手順と診断モードのカーネルを、この形に一本化した (0.2.x の UnitKernel は削除)。
 #pragma once
 
 #include <cstdint>
@@ -44,7 +38,8 @@ class TimedKernel {
 // 1 単位 = [0, limit) の素数を数える 1 回。1 単位が、そのまま照合 1 回になる。
 // スコア対象は limit = kSieveUnitLimit (1,000,000)。区間の大きさ (32 KiB) は、現行の単位と同じ。
 
-// 固定時間方式の単位 (docs/DESIGN.md §4-Q5 の判断 1。docs/PHASE1_PLAN.md P3.1)
+// 固定時間方式の単位 (docs/DESIGN.md §4-Q5 の判断 1。docs/PHASE1_PLAN.md P3.1)。
+// 診断モードの "sieve" (上限 4000 万。0.2.x の単位) も、このクラスで作る
 inline constexpr std::uint32_t kSieveUnitLimit = 1'000'000;
 inline constexpr std::uint64_t kSieveUnitPrimeCount = 78'498;  // pi(1,000,000)
 
@@ -138,6 +133,38 @@ class MatmulPieceKernel final : public TimedKernel {
   int n_;
   int blocks_ = 0;  // n / kMatmulBlock
   int pieces_ = 0;  // blocks_ * blocks_
+  std::uint64_t expected_ = 0;
+  std::vector<double> a_, b_;  // 全ワーカーで共有 (読み取り専用)
+  std::vector<State> state_;
+};
+
+// ---- 浮動小数点: 行列積 1 回 (診断モードの matmul128 用) ---------------------------
+//
+// 1 単位 = n x n の行列積 1 回 (出力全体のゼロ埋め → matmul_blocked → matmul_checksum)。0.2.x の MatmulKernel と
+// 同じ処理で、ビルドの間の比較 (docs/DESIGN.md §6 V24) のために診断モードで使い続ける (docs/PHASE1_PLAN.md P3.13 (2))。
+// スコア対象には使わない。1 単位が、そのまま照合 1 回になる。finish は何もしない
+class MatmulWholeKernel final : public TimedKernel {
+ public:
+  explicit MatmulWholeKernel(int n) : n_(n) {}
+  void prepare(int workers) override;
+  void begin(int worker) override;
+  void run_unit(int worker) override;
+  void finish(int /*worker*/) override {}
+  bool checksum_ok(int worker) const override;
+  std::uint64_t expected_checksum() const override { return expected_; }
+  std::uint64_t observed_checksum(int worker) const override;
+  void release() override;
+
+ private:
+  struct alignas(64) State {  // ワーカーごと。false sharing を避ける
+    std::vector<double> c;        // 出力
+    std::int64_t verified = 0;
+    bool ok = true;
+    std::uint64_t last = 0;
+    std::uint64_t first_bad = 0;
+  };
+
+  int n_;
   std::uint64_t expected_ = 0;
   std::vector<double> a_, b_;  // 全ワーカーで共有 (読み取り専用)
   std::vector<State> state_;

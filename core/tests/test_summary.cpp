@@ -32,18 +32,27 @@ std::vector<std::string> split_lines(const std::string& text) {
 
 bool starts_with(const std::string& s, const std::string& prefix) { return s.rfind(prefix, 0) == 0; }
 
-WorkerTelemetry worker(int id, int units, int cpu) {
+WorkerTelemetry worker(int id, std::int64_t units) {
   WorkerTelemetry w;
   w.worker = id;
   w.units = units;
-  w.busy_ns = 123'456'789;
-  w.cpus = {cpu, (cpu + 3) % 16};
   w.ghz_before = 2.345;
   w.ghz_after = 2.456;
   return w;
 }
 
-// §5.6 の 7: テスト 9 本 x 2 段階、診断あり、論理コア 16 個 (周波数がすべて違う)
+WindowWorkerTelemetry window_worker(std::int64_t units, int cpu) {
+  WindowWorkerTelemetry x;
+  x.units = units;
+  x.ns = 200'123'456;
+  x.cpus = {cpu, (cpu + 3) % 16};
+  x.unit_ns_min = 1'234'567;
+  x.unit_ns_max = 12'345'678;
+  return x;
+}
+
+// §5.6 の 7: テスト 9 本 x 2 段階、診断あり、論理コア 16 個 (周波数がすべて違う)。
+// 0.3.0 (docs/PHASE1_PLAN.md P4.4 の作業 4): どのテストも 3 回測り、採用しなかった回が 2 つある
 SuiteResult large_result() {
   constexpr int kCores = 16;
   SuiteResult r;
@@ -58,8 +67,12 @@ SuiteResult large_result() {
   r.build.compiler = "clang 18.0.3 (https://android.googlesource.com/toolchain/llvm-project)";
   r.build.flags = "-O2 -ffp-contract=on";
   r.build.optimized = true;
-  r.warmup_runs = 1;
-  r.measured_runs = 5;
+  r.warmup_windows = 1;
+  r.measured_windows = 5;
+  r.start_touch_ghz = 3.5;
+  r.start_wait_ms = 10000;
+  r.baseline_ghz = 2.4;
+  r.recheck = {2, 3000, 30000, 30000, true};
   r.logical_cores = kCores;
   r.diagnostics_enabled = true;
   r.phases = {{"peak", 1234.5, true, true}, {"sustained", 1100.0, true, false}};
@@ -79,36 +92,55 @@ SuiteResult large_result() {
       t.phase = phase;
       t.id = "cpu.test" + std::to_string(i) + (i % 2 ? ".multi" : ".single");
       t.threads = i % 2 ? kCores : 1;
-      t.median_ns = 250'200'000;
+      t.window_ms = 200;
+      t.reference_ns_per_unit = 1'330'000;
+      t.median_ns_per_unit = 12'345'678;
       t.score = 999.9;
       t.spread = 0.123;
       t.attempts = 3;
       t.ghz = 2.51;
-      t.wait_ms = std::string(phase) == "peak" ? 2000 : -1;
+      const bool peak = std::string(phase) == "peak";
+      t.wait_ms = peak ? 8000 : -1;
       t.recovered = i != 3;
+      t.recheck_budget_exhausted = i == 5;
       t.recovery_ghz = 2.2;
+      if (peak) t.check_ghz = {2.11, 2.12, 2.13};
       t.touches = 99;
       t.valid = true;
       t.conditions_before = base;
       t.conditions_after = base;
       t.conditions_after["thermal_headroom_10s"] = "0.3" + std::to_string(i);
       t.conditions_after["battery_temp_c"] = "26." + std::to_string(i);
-      for (int run = 0; run < 6; ++run) {
-        RunDetail d;
-        d.warmup = run == 0;
-        d.ns = 251'100'000 + run;
-        for (int c = 0; c < kCores; ++c) {
-          d.cpu_khz_after.push_back(900'000 + c * 100'000);
-          // 半分の回だけ、上限が最大周波数と違う
-          d.cpu_cap_khz.push_back(run % 2 ? r.topology.max_khz[static_cast<size_t>(c)] : 800'000 + c * 10'000);
-        }
-        if (t.threads == 1) {
-          d.telemetry.unit_ns = {64'600'000, 62'400'000, 62'400'000, 62'400'000};
-          d.telemetry.workers.push_back(worker(0, 4, 7));
-        } else {
-          for (int w = 0; w < kCores; ++w) d.telemetry.workers.push_back(worker(w, 1 + w % 3, w));
-        }
-        t.run_details.push_back(std::move(d));
+      for (int c = 0; c < kCores; ++c) {
+        t.cpu_khz_after.push_back(900'000 + c * 100'000);
+        // 偶数番のテストだけ、上限が最大周波数と違う
+        t.cpu_cap_khz.push_back(i % 2 ? r.topology.max_khz[static_cast<size_t>(c)] : 800'000 + c * 10'000);
+      }
+      for (int w = 0; w < t.threads; ++w) t.workers.push_back(worker(w, 750 + w));
+      for (int k = 0; k < 6; ++k) {
+        WindowRecord win;
+        win.warmup = k == 0;
+        win.units = 12'345 + k;
+        win.ns_per_unit = 12'345'678 + k;
+        win.units_per_sec = 81.0;
+        for (int w = 0; w < t.threads; ++w) win.workers.push_back(window_worker(100 + w, w));
+        t.windows.push_back(std::move(win));
+      }
+      for (int a = 1; a <= 3; ++a) {
+        AttemptRecord rec;
+        rec.attempt = a;
+        rec.adopted = a == 2;
+        rec.wait_ms = t.wait_ms;
+        rec.check_ghz = t.check_ghz;
+        rec.recovered = t.recovered;
+        rec.recheck_budget_exhausted = t.recheck_budget_exhausted;
+        rec.valid = a != 3;
+        rec.spread = 0.2;
+        rec.median_ns_per_unit = 12'345'678;
+        rec.ns_per_unit = {12'345'671, 12'345'672, 12'345'673, 12'345'674, 12'345'675};
+        rec.units = {12'345, 12'346, 12'347, 12'348, 12'349};
+        rec.touches = 33;
+        t.attempt_log.push_back(rec);
       }
       r.tests.push_back(std::move(t));
     }
@@ -133,13 +165,14 @@ SuiteResult large_result() {
     c.cpus = cpus;
     c.max_khz = r.topology.max_khz[static_cast<size_t>(cpus.front())];
     c.capacity = r.topology.capacity[static_cast<size_t>(cpus.front())];
-    for (const char* k : {"sieve", "matmul128", "sieve1m", "matmul576"}) {
+    for (const char* k : {"sieve", "matmul128", "sieve1m", "matmul576p"}) {
       for (int threads : {1, static_cast<int>(cpus.size())}) {
         ClusterMeasure m;
         m.kernel = k;
         m.threads = threads;
         m.pinned = true;
         m.ms_per_unit = 62.61;
+        m.max_ms_per_unit = 99.99;
         m.ghz_load = 2.5;
         m.mcycles_per_unit = 156.6;
         if (k[0] == 'm') {
@@ -161,7 +194,7 @@ SuiteResult large_result() {
     p.st_gflops = 7.3;
     p.mt_gflops = 30.1;
     p.valid = true;
-    for (int w = 0; w < kCores; ++w) p.mt_workers.push_back(worker(w, 40 + w, w));
+    for (int w = 0; w < kCores; ++w) p.mt_workers.push_back(worker(w, 40 + w));
     p.st_ghz_load = 2.51;
     p.mt_ghz_load = 2.2;
     p.st_cpus = {7};
@@ -266,15 +299,19 @@ TEST(summary_compresses_conditions_and_cap) {
   EXPECT_TRUE(text.find("\ncond(base) battery_level=68 battery_temp_c=25.0 charging=false power_save=false "
                         "thermal_headroom_10s=0.31 thermal_status=NONE\n") != std::string::npos);
   EXPECT_TRUE(text.find("\n  cond = -> battery_temp_c=26.0 thermal_headroom_10s=0.30\n") != std::string::npos);
-  // cap は最大周波数と違う回 (ウォームアップ = 0 番目など) だけ出る
-  int with_cap = 0, runs = 0;
+  // cap は最大周波数と違うテスト (偶数番) の ghz の行にだけ出る
+  int ghz_lines = 0, with_cap = 0, windows = 0, rejected = 0;
   for (const auto& l : split_lines(text)) {
-    if (!starts_with(l, "  W ") && !starts_with(l, "  #")) continue;
-    ++runs;
+    if (starts_with(l, "  W ") || starts_with(l, "  #")) ++windows;
+    if (starts_with(l, "  rej ")) ++rejected;
+    if (!starts_with(l, "  ghz ")) continue;
+    ++ghz_lines;
     if (l.find(" cap ") != std::string::npos) ++with_cap;
   }
-  EXPECT_EQ(runs, 18 * 6);
-  EXPECT_EQ(with_cap, 18 * 3);
+  EXPECT_EQ(ghz_lines, 18);
+  EXPECT_EQ(with_cap, 2 * 5);
+  EXPECT_EQ(windows, 18 * 6);
+  EXPECT_EQ(rejected, 18 * 2);
   // OS のビルドの情報
   EXPECT_TRUE(text.find(" os_version") == std::string::npos);
   EXPECT_TRUE(text.find("android 16 build=BP2A.250605.031.A3 release-keys | arm64") != std::string::npos);
@@ -325,16 +362,25 @@ TEST(sieve_one_million_prime_count) {
   EXPECT_EQ(detail::count_primes_simple(1'000'000), 78'498u);
 }
 
-TEST(cluster_measure_supports_unit_candidates) {
+TEST(cluster_measure_supports_score_units) {
   ClusterMeasure s = detail::run_cluster_measure("sieve1m", {{}}, 3);
   EXPECT_TRUE(s.error.empty());
   EXPECT_EQ(s.kernel, std::string("sieve1m"));
   EXPECT_TRUE(s.ms_per_unit > 0);
+  EXPECT_TRUE(s.max_ms_per_unit >= s.ms_per_unit);
   EXPECT_EQ(s.gflops, 0.0);
-  ClusterMeasure m = detail::run_cluster_measure("matmul576", {{}}, 1);
+  // 行列積の片: ウォームアップ (既定 81 片) の後、行列積 1 回ぶん + 途中まで。途中の行列積は finish が完成させて照合する
+  ClusterMeasure m = detail::run_cluster_measure("matmul576p", {{}, {}}, 90);
   EXPECT_TRUE(m.error.empty());
+  EXPECT_EQ(m.threads, 2);
+  EXPECT_EQ(m.units_per_thread, 90);
   EXPECT_TRUE(m.ms_per_unit > 0);
+  EXPECT_TRUE(m.max_ms_per_unit >= m.ms_per_unit);
   EXPECT_TRUE(m.gflops > 0);
+  // ウォームアップを指定できる (0 = なし)
+  ClusterMeasure m0 = detail::run_cluster_measure("matmul576p", {{}}, 5, 0);
+  EXPECT_TRUE(m0.error.empty());
+  EXPECT_TRUE(detail::run_cluster_measure("matmul576", {{}}, 1).error == "unknown kernel");  // 0.2.x の名前はない
   ClusterMeasure bad = detail::run_cluster_measure("nope", {{}}, 1);
   EXPECT_EQ(bad.error, std::string("unknown kernel"));
 }
@@ -360,7 +406,7 @@ TEST(clock_probe_comparison_records_current_and_inload) {
   std::atomic<bool> cancelled{false};
   int steps = 0;
   const ClockProbeComparison cp =
-      detail::run_clock_probe_comparison(2, 3, 10, 20, cancelled, [&](const std::string&, bool) { ++steps; });
+      detail::run_clock_probe_comparison(2, 3, 10, 20, cancelled, [&](const std::string&) { ++steps; });
   EXPECT_EQ(steps, 3);
   EXPECT_EQ(cp.workers, 2);
   EXPECT_EQ(cp.rest_ms, 10);
@@ -382,7 +428,7 @@ TEST(clock_probe_comparison_records_current_and_inload) {
 #endif
   // 取り消されたら途中で止まる
   std::atomic<bool> stop{true};
-  EXPECT_TRUE(detail::run_clock_probe_comparison(2, 5, 10, 20, stop, [](const std::string&, bool) {}).samples.empty());
+  EXPECT_TRUE(detail::run_clock_probe_comparison(2, 5, 10, 20, stop, [](const std::string&) {}).samples.empty());
 }
 
 TEST(summary_probe_lines_show_current_and_candidates) {
@@ -413,13 +459,63 @@ TEST(large_summary_includes_interrupt_and_touch_lines) {
   const std::string text = make_summary_text(r);
   EXPECT_TRUE(text.find(" valid=no INTERRUPTED(left_foreground) cores=16 diag=yes\n") != std::string::npos);
   EXPECT_TRUE(text.find("\ninput touches 250 at_ms 123456 124456 ") != std::string::npos);
-  EXPECT_TRUE(text.find(" attempts 3 wait 2000ms rec 2.20G touches 99\n") != std::string::npos);
+  EXPECT_TRUE(text.find(" attempts 3 wait 8000ms chk 2.11 2.12 2.13 touches 99\n") != std::string::npos);
+  EXPECT_TRUE(text.find(" attempts 3 wait 8000ms(NOT recovered) chk 2.11 2.12 2.13 touches 99\n") != std::string::npos);
+  EXPECT_TRUE(text.find(" attempts 3 wait 8000ms(budget) chk ") != std::string::npos);
+  EXPECT_TRUE(text.find("\nclock touch 3.50GHz -> wait 10000ms -> baseline 2.40GHz(all-core) | recheck used 30000/30000ms"
+                        " | precondition 0ms -> 0.00GHz not-settled\n") != std::string::npos);
 }
 
 TEST(diagnostics_steps_include_new_measures) {
   detail::DiagnosticsOptions o;
   o.probe_samples = 12;
-  // ブースト 2 + クロック比較 12 + クラスタ 3 x 8 + 掃引 7 x 2 x 4
-  EXPECT_EQ(detail::diagnostics_steps(3, o), 2 + 12 + 24 + 56);
-  EXPECT_EQ(detail::diagnostics_steps(0, o), 2 + 12 + 8 + 56);
+  // ブースト 2 + クロック比較 12 + クラスタ 3 x 8 + 掃引 7 x 2 (サイズごとに 1T と MT の 1 回ずつ)
+  EXPECT_EQ(detail::diagnostics_steps(3, o), 2 + 12 + 24 + 14);
+  EXPECT_EQ(detail::diagnostics_steps(0, o), 2 + 12 + 8 + 14);
+}
+
+TEST(matmul_sweep_uses_pieces_and_windows) {
+  std::atomic<bool> cancelled{false};
+  int steps = 0;
+  const auto points = detail::run_matmul_sweep(2, cancelled, [&](const std::string&) { ++steps; }, /*window_ms=*/10);
+  EXPECT_EQ(points.size(), 7u);
+  EXPECT_EQ(steps, 14);
+  for (const auto& p : points) {
+    EXPECT_TRUE(p.valid);
+    EXPECT_TRUE(p.st_gflops > 0 && p.mt_gflops > 0);
+    EXPECT_EQ(p.threads, 2);
+    EXPECT_EQ(p.mt_workers.size(), 2u);
+    EXPECT_EQ(p.st_working_set_bytes, static_cast<std::int64_t>(p.n) * p.n * 8 * 3);
+  }
+  EXPECT_EQ(points.front().n, 64);
+  EXPECT_EQ(points.back().n, 768);
+  // 取り消されたら途中で止まる
+  std::atomic<bool> stop{true};
+  EXPECT_TRUE(detail::run_matmul_sweep(2, stop, [](const std::string&) {}, 10).empty());
+}
+
+TEST(summary_cluster_line_shows_longest_unit) {
+  SuiteResult r;
+  r.benchmark_version = kBenchmarkVersion;
+  r.diagnostics_enabled = true;
+  ClusterResult c;
+  c.cpus = {0, 1, 2, 3};
+  c.max_khz = 1'804'800;
+  c.capacity = 378;
+  ClusterMeasure m;
+  m.kernel = "matmul576p";
+  m.threads = 4;
+  m.pinned = true;
+  m.ms_per_unit = 7.05;
+  m.max_ms_per_unit = 7.31;
+  m.ghz_load = 1.80;
+  m.mcycles_per_unit = 12.7;
+  m.gflops = 2.68;
+  m.flops_per_cycle = 0.37;
+  m.cpus = {0, 1, 2, 3};
+  c.measures.push_back(m);
+  r.diagnostics.clusters.push_back(c);
+  const std::string text = make_summary_text(r);
+  EXPECT_TRUE(text.find("\n    matmul576p 4T 7.05ms max 7.31ms @1.80G = 12.7Mc | 2.68GF 0.37f/c cpu0-3\n") !=
+              std::string::npos);
 }

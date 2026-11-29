@@ -62,14 +62,14 @@ TEST(suite_json_contains_required_fields) {
   mb::TestResult t;
   t.id = "x.y";
   t.name = "X";
-  t.runs_ns = {1, 2, 3, 4, 5};
-  t.median_ns = 3;
+  t.reference_ns_per_unit = 4;
+  t.median_ns_per_unit = 3;
   t.score = 1500.25;
   r.tests.push_back(t);
   r.device["model"] = "Pixel \"Test\"";
   const std::string json = mb::to_json(r, false);
   for (const char* key : {"\"benchmark_version\":\"0.", "\"overall_score\":", "\"tests\":[", "\"id\":\"x.y\"",
-                          "\"runs_ns\":[1,2,3,4,5]", "\"median_ns\":3", "\"score\":1500.250",
+                          "\"reference_ns_per_unit\":4", "\"median_ns_per_unit\":3", "\"score\":1500.250",
                           "\"model\":\"Pixel \\\"Test\\\"\""}) {
     EXPECT_TRUE(json.find(key) != std::string::npos);
   }

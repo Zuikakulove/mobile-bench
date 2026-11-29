@@ -1,12 +1,10 @@
-// 固定時間方式の計測の部品 (docs/DESIGN.md §5.1。docs/PHASE1_PLAN.md P3.6)。UnitBasedTest の置き換え。
+// 固定時間方式のテスト (docs/DESIGN.md D3、§5.1。docs/PHASE1_PLAN.md P3.6)。
 //
 // ウォームアップの窓と本計測の窓を、1 回の連続した負荷として実行する。
 //   - シングル: 呼び出しスレッドが、自分の単位を最後の窓の境目まで繰り返す
 //   - マルチ  : 論理コア数ぶんのワーカーが、それぞれ自分の単位を繰り返す (共有カウンタから取り合わない)
-// 窓の数え方は window_recorder.h にある。窓と窓の間では、何も挟まない。
-//
-// いまは独立したクラスで、既定スイート・Runner・診断モードからは使っていない (スコア対象は UnitBasedTest のまま)。
-// 固定時間方式への切り替え (0.3.0) で、BenchmarkTest を実装する形にして既定スイートから使う。
+// 窓の数え方は window_recorder.h にある。窓と窓の間では、何も挟まない (クロックの推定、周波数の読み取り、
+// 進捗の通知をしない)。スレッドはコアに固定しない。
 #pragma once
 
 #include <algorithm>
@@ -26,25 +24,23 @@
 
 namespace mb::detail {
 
-// run_windows の結果
-struct WindowedRun {
-  std::vector<WindowOutput> windows;  // ウォームアップの窓 + 本計測の窓 (この順)
-  bool checksum_ok = false;           // 全ワーカーの照合が通ったか (計測の外で完了させた分を含む)
-};
+using mb::WindowedRun;  // run_windows の結果 (mobilebench/benchmark_test.h)
 
-class TimedUnitTest {
+class TimedUnitTest final : public BenchmarkTest {
  public:
-  TimedUnitTest(std::unique_ptr<TimedKernel> kernel, bool multithread)
-      : kernel_(std::move(kernel)), multithread_(multithread) {}
+  TimedUnitTest(std::unique_ptr<TimedKernel> kernel, bool multithread, TestInfo info = {})
+      : info_(std::move(info)), kernel_(std::move(kernel)), multithread_(multithread) {}
+
+  TestInfo info() const override { return info_; }
 
   // 実際に使うワーカー数 (setup の後に有効)
-  int threads_used() const { return workers_; }
+  int threads_used() const override { return workers_; }
 
-  // 計測の外の準備。ワーカー数は現行と同じ (マルチは ctx.threads、シングルは 1)。コアには固定しない
-  void setup(const TestContext& ctx) {
+  // 計測の外の準備。ワーカー数は、マルチは ctx.threads (論理コア数)、シングルは 1。コアには固定しない
+  void setup(const TestContext& ctx) override {
     workers_ = multithread_ ? (ctx.threads > 0 ? ctx.threads : 1) : 1;
     kernel_->prepare(workers_);
-    load_.assign(static_cast<size_t>(workers_), LoadClock{});
+    clocks_.assign(static_cast<size_t>(workers_), WorkerClock{});
     if (multithread_) pool_ = std::make_unique<WorkerPool>(workers_);
   }
 
@@ -52,10 +48,14 @@ class TimedUnitTest {
   // 推定の時間は次の単位の時間に入る (計測時間に約 0.3% 加わる) ので、スコア対象のテストでは使わない
   void enable_inload_probe(bool enabled) { inload_probe_ = enabled; }
 
+  // 各ワーカー (シングルなら呼び出しスレッド) で実効クロックを推定する (計測区間の外)
+  void before_run() override { probe_clocks(/*after=*/false); }
+  void after_run() override { probe_clocks(/*after=*/true); }
+
   // warmup_windows + measured_windows 個の窓 (1 つの長さは window_ns) を、止めずに続けて実行する。
   // 最後の窓の境目を過ぎたワーカーは、実行中の単位を完了して止まり、計測の外で途中のまとまりを完了させる。
   // 引数が正しくないとき (window_ns <= 0、窓の合計が 0 以下) は、空の結果 (checksum_ok = false) を返す
-  WindowedRun run_windows(std::int64_t window_ns, int warmup_windows, int measured_windows) {
+  WindowedRun run_windows(std::int64_t window_ns, int warmup_windows, int measured_windows) override {
     WindowedRun result;
     if (window_ns <= 0 || warmup_windows < 0 || measured_windows < 0) return result;
     const int windows = warmup_windows + measured_windows;
@@ -63,9 +63,13 @@ class TimedUnitTest {
 
     // 計測の外: ワーカーごとの記録の領域と、境目の配列を用意する
     windows_ = windows;
+    warmup_windows_ = warmup_windows;
     records_.assign(static_cast<size_t>(workers_) * static_cast<size_t>(windows), WorkerWindow{});
     bounds_.assign(static_cast<size_t>(windows), 0);
-    for (auto& l : load_) l = LoadClock{};
+    for (auto& c : clocks_) {
+      c.load_avg = 0.0;
+      c.load_max = 0.0;
+    }
     const std::function<void(int)> job = [this](int worker) { run_worker(worker); };
 
     // 境目は全ワーカーで共通。t0 は、ワーカーを起こす直前に読む
@@ -93,12 +97,45 @@ class TimedUnitTest {
   int window_count() const { return windows_; }
 
   // 直近の run_windows の、負荷中のクロック [GHz] (enable_inload_probe のときだけ。なければ 0)
-  double load_ghz_avg(int worker) const { return load_[static_cast<size_t>(worker)].avg; }
-  double load_ghz_max(int worker) const { return load_[static_cast<size_t>(worker)].max; }
+  double load_ghz_avg(int worker) const { return clocks_[static_cast<size_t>(worker)].load_avg; }
+  double load_ghz_max(int worker) const { return clocks_[static_cast<size_t>(worker)].load_max; }
 
-  std::uint64_t expected_checksum() const { return kernel_->expected_checksum(); }
+  // 直近の run_windows の内訳 (計測の外で、記録の領域から作る)
+  RunTelemetry take_telemetry() override {
+    RunTelemetry t;
+    for (int w = 0; w < workers_; ++w) {
+      const WorkerClock& c = clocks_[static_cast<size_t>(w)];
+      WorkerTelemetry wt;
+      wt.worker = w;
+      for (int k = warmup_windows_; k < windows_; ++k) wt.units += worker_window(w, k).units;
+      wt.ghz_before = c.before;
+      wt.ghz_after = c.after;
+      wt.ghz_load_avg = c.load_avg;
+      wt.ghz_load_max = c.load_max;
+      t.workers.push_back(wt);
+    }
+    for (int k = 0; k < windows_; ++k) {
+      std::vector<WindowWorkerTelemetry> per_worker;
+      for (int w = 0; w < workers_; ++w) {
+        const WorkerWindow& r = worker_window(w, k);
+        WindowWorkerTelemetry x;
+        x.units = r.units;
+        x.ns = r.ns;
+        for (int cpu = 0; cpu < 64; ++cpu) {
+          if (r.cpu_mask & (std::uint64_t{1} << cpu)) x.cpus.push_back(cpu);
+        }
+        x.unit_ns_min = r.unit_ns_min;
+        x.unit_ns_max = r.unit_ns_max;
+        per_worker.push_back(std::move(x));
+      }
+      t.windows.push_back(std::move(per_worker));
+    }
+    return t;
+  }
+
+  std::uint64_t expected_checksum() const override { return kernel_->expected_checksum(); }
   // ワーカーが最後に照合した値。食い違いがあったワーカーがいれば、(番号の若いワーカーが) 最初に食い違った値
-  std::uint64_t observed_checksum() const {
+  std::uint64_t observed_checksum() const override {
     for (int w = 0; w < workers_; ++w) {
       if (!kernel_->checksum_ok(w)) return kernel_->observed_checksum(w);
     }
@@ -107,18 +144,20 @@ class TimedUnitTest {
 
   TimedKernel& kernel() { return *kernel_; }
 
-  void teardown() {
+  void teardown() override {
     pool_.reset();
     kernel_->release();
   }
 
  private:
-  struct alignas(64) LoadClock {  // ワーカーごと。false sharing を避ける
-    double avg = 0.0;
-    double max = 0.0;
+  struct alignas(64) WorkerClock {  // ワーカーごと。false sharing を避ける
+    double before = 0.0;
+    double after = 0.0;
+    double load_avg = 0.0;
+    double load_max = 0.0;
   };
 
-  // 負荷中のクロック推定 (5ms ごと)。UnitBasedTest のものと同じ
+  // 負荷中のクロック推定 (5ms ごと。診断専用)
   struct LoadProbe {
     std::int64_t last_ns = 0;
     double sum = 0.0;
@@ -132,9 +171,9 @@ class TimedUnitTest {
       ++count;
       last_ns = now_ns();
     }
-    void store(LoadClock& l) const {
-      l.avg = count > 0 ? sum / count : 0.0;
-      l.max = max;
+    void store(WorkerClock& c) const {
+      c.load_avg = count > 0 ? sum / count : 0.0;
+      c.load_max = max;
     }
   };
 
@@ -142,6 +181,19 @@ class TimedUnitTest {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
+  }
+
+  void probe_clocks(bool after) {
+    auto store = [&](int worker) {
+      const double ghz = estimate_clock_ghz();
+      WorkerClock& c = clocks_[static_cast<size_t>(worker)];
+      (after ? c.after : c.before) = ghz;
+    };
+    if (multithread_) {
+      pool_->run(store);
+    } else {
+      store(0);
+    }
   }
 
   // ワーカー 1 本の処理。時刻と CPU 番号の読み取りは、1 単位につき 1 回 (単位の終わり = 次の単位の始まり)
@@ -159,17 +211,19 @@ class TimedUnitTest {
       if (inload_probe_) probe.maybe_sample(now);
     }
     // ここから計測の外。ほかのワーカーの最後の単位が終わるのを待たずに進む
-    probe.store(load_[static_cast<size_t>(worker)]);
+    if (inload_probe_) probe.store(clocks_[static_cast<size_t>(worker)]);
     kernel_->finish(worker);
   }
 
+  TestInfo info_;
   std::unique_ptr<TimedKernel> kernel_;
   bool multithread_;
   int workers_ = 1;
   int windows_ = 0;
+  int warmup_windows_ = 0;
   std::vector<WorkerWindow> records_;  // records_[worker * windows_ + k]
   std::vector<std::int64_t> bounds_;   // 窓の境目の時刻
-  std::vector<LoadClock> load_;
+  std::vector<WorkerClock> clocks_;
   std::unique_ptr<WorkerPool> pool_;
   bool inload_probe_ = false;
 };

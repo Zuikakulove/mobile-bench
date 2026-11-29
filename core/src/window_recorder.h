@@ -12,7 +12,11 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "mobilebench/benchmark_test.h"
+
 namespace mb::detail {
+
+using mb::WindowOutput;  // 窓 1 つぶんの、全ワーカーの集計 (mobilebench/benchmark_test.h)
 
 // ワーカー 1 本の、窓 1 つぶんの記録
 struct WorkerWindow {
@@ -79,13 +83,6 @@ class WindowRecorder {
   std::int64_t split_ns_ = 0;       // 前の区切りの時刻
   std::int64_t unit_start_ns_ = 0;  // 実行中の単位が始まった時刻
   WorkerWindow current_;            // 閉じていない窓の途中の集計
-};
-
-// 窓 1 つぶんの、全ワーカーの集計
-struct WindowOutput {
-  std::int64_t units = 0;        // 完了した単位数 (全ワーカーの合計)
-  double units_per_sec = 0.0;    // ワーカーごとの (完了数 ÷ 実時間) の合計
-  std::int64_t ns_per_unit = 0;  // round(1e9 ÷ units_per_sec)。0 = 単位が 1 つも終わらなかった
 };
 
 // 窓 k を集計する。records は「ワーカー w の窓 k」を records[w * windows + k] に置いた配列

@@ -70,28 +70,4 @@ std::uint64_t matmul_expected_checksum(const double* a, const double* b, int n) 
   return static_cast<std::uint64_t>(total);
 }
 
-void MatmulKernel::prepare(int workers) {
-  const size_t elems = static_cast<size_t>(n_) * n_;
-  a_.assign(elems, 0.0);
-  b_.assign(elems, 0.0);
-  matmul_fill_inputs(a_.data(), b_.data(), n_);
-  expected_ = matmul_expected_checksum(a_.data(), b_.data(), n_);
-  c_.assign(static_cast<size_t>(workers), std::vector<double>(elems, 0.0));
-}
-
-std::uint64_t MatmulKernel::run_unit(int worker) {
-  auto& c = c_[static_cast<size_t>(worker)];
-  std::memset(c.data(), 0, c.size() * sizeof(double));
-  matmul_blocked(a_.data(), b_.data(), c.data(), n_, kMatmulBlock);
-  const std::uint64_t checksum = matmul_checksum(c.data(), n_);
-  do_not_optimize(checksum);
-  return checksum;
-}
-
-void MatmulKernel::release() {
-  a_.clear();
-  b_.clear();
-  c_.clear();
-}
-
 }  // namespace mb::detail

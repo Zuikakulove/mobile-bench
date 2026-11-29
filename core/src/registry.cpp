@@ -4,18 +4,17 @@
 
 #include "mobilebench/reference_times.h"
 #include "mobilebench/runner.h"
-#include "tests/cpu_kernels.h"
+#include "tests/timed_kernels.h"
+#include "tests/timed_unit_test.h"
 
 namespace mb {
 
 namespace {
 
-// 1 回の計測あたりの作業単位数 (処理量の定義。変更したら version.h を上げる)
-constexpr int kSingleThreadUnits = 4;
-// マルチはシングルの 4 倍の総処理量 (16 単位)。v0.1 は 16 倍だったが、全コア負荷が約 1 秒を超えると
-// 電力制御で大きく制限される端末があり、ピーク段階を短時間で終えるため v0.2.0 で 4 倍にした
-constexpr int kMultiThreadWorkFactor = 4;
-constexpr int kMultiThreadUnits = kSingleThreadUnits * kMultiThreadWorkFactor;
+// CPU テストの窓の長さ (テストの定義の一部。docs/DESIGN.md §4-Q5 の規則 6。変更したら version.h を上げる)。
+// 1 回の計測は、この窓をウォームアップ 1 + 本計測 5 (runner.h) だけ、止めずに続けて実行する。
+// 処理量は窓の長さで決まる (固定時間方式)。マルチも、シングルと同じ窓でワーカーが単位を繰り返す
+constexpr int kCpuWindowMs = 200;
 
 bool selected(const RunConfig& config, const std::string& id) {
   if (config.only.empty()) return true;
@@ -26,26 +25,32 @@ bool selected(const RunConfig& config, const std::string& id) {
 }  // namespace
 
 std::vector<TestPtr> create_default_suite(const RunConfig& config) {
-  using detail::MatmulKernel;
-  using detail::SieveKernel;
-  using detail::UnitBasedTest;
+  using detail::MatmulPieceKernel;
+  using detail::SieveTimedKernel;
+  using detail::TimedKernel;
+  using detail::TimedUnitTest;
 
   std::vector<TestPtr> suite;
-  auto add = [&](TestInfo info, std::unique_ptr<detail::UnitKernel> kernel, int units, bool mt) {
+  auto add = [&](TestInfo info, std::unique_ptr<TimedKernel> kernel, bool mt) {
     if (!selected(config, info.id)) return;
-    suite.push_back(std::make_unique<UnitBasedTest>(std::move(info), std::move(kernel), units, mt));
+    suite.push_back(std::make_unique<TimedUnitTest>(std::move(kernel), mt, std::move(info)));
   };
 
-  add({"cpu.single.sieve", "CPU Single-thread Integer (Sieve)", "cpu", reference::kCpuSingleSieveNs},
-      std::make_unique<SieveKernel>(), kSingleThreadUnits, false);
-  add({"cpu.single.matmul", "CPU Single-thread Float (Matrix multiply)", "cpu", reference::kCpuSingleMatmulNs},
-      std::make_unique<MatmulKernel>(), kSingleThreadUnits, false);
-  add({"cpu.multi.sieve", "CPU Multi-thread Integer (Sieve)", "cpu", reference::kCpuMultiSieveNs},
-      std::make_unique<SieveKernel>(), kMultiThreadUnits, true);
-  add({"cpu.multi.matmul", "CPU Multi-thread Float (Matrix multiply)", "cpu", reference::kCpuMultiMatmulNs},
-      std::make_unique<MatmulKernel>(), kMultiThreadUnits, true);
+  // 単位: 篩は上限 1,000,000、行列積は n=576 の 81 等分の 1 片 (docs/DESIGN.md §4-Q5 の判断 1・2)
+  add({"cpu.single.sieve", "CPU Single-thread Integer (Sieve)", "cpu_single", reference::kCpuSingleSieveNsPerUnit,
+       kCpuWindowMs},
+      std::make_unique<SieveTimedKernel>(), false);
+  add({"cpu.single.matmul", "CPU Single-thread Float (Matrix multiply)", "cpu_single",
+       reference::kCpuSingleMatmulNsPerUnit, kCpuWindowMs},
+      std::make_unique<MatmulPieceKernel>(), false);
+  add({"cpu.multi.sieve", "CPU Multi-thread Integer (Sieve)", "cpu_multi", reference::kCpuMultiSieveNsPerUnit,
+       kCpuWindowMs},
+      std::make_unique<SieveTimedKernel>(), true);
+  add({"cpu.multi.matmul", "CPU Multi-thread Float (Matrix multiply)", "cpu_multi",
+       reference::kCpuMultiMatmulNsPerUnit, kCpuWindowMs},
+      std::make_unique<MatmulPieceKernel>(), true);
 
-  // Phase 2 以降: memory.copy / storage.seq_write / storage.seq_read ...
+  // フェーズ 4 以降: mem.single.copy / mem.multi.copy / gpu.* ...
   return suite;
 }
 

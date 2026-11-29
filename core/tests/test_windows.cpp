@@ -650,10 +650,10 @@ TEST(matmul_piece_kernel_full_size) {
   k.begin(0);
   for (int p = 0; p < 81; ++p) k.run_unit(0);
   EXPECT_TRUE(k.checksum_ok(0));
-  MatmulKernel whole;  // 現行の単位 (行列積 1 回) と、同じ値で照合している
+  MatmulWholeKernel whole(kMatmulSize);  // 0.2.x の単位 (行列積 1 回) と、同じ値で照合している
   whole.prepare(1);
-  EXPECT_EQ(k.observed_checksum(0), whole.unit_checksum());
-  EXPECT_EQ(k.expected_checksum(), whole.unit_checksum());
+  EXPECT_EQ(k.observed_checksum(0), whole.expected_checksum());
+  EXPECT_EQ(k.expected_checksum(), whole.expected_checksum());
   k.release();
 }
 

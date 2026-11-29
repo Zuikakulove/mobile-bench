@@ -10,36 +10,71 @@
 
 namespace mb {
 
+// 窓 1 つぶんの記録 (採用した回)
+struct WindowRecord {
+  bool warmup = false;
+  std::int64_t units = 0;        // 完了した単位数 (全ワーカーの合計)
+  std::int64_t ns_per_unit = 0;  // 1 単位あたりの時間 (0 = 単位が 1 つも終わらなかった)
+  double units_per_sec = 0.0;    // ワーカーごとの (完了数 ÷ 実時間) の合計
+  std::vector<WindowWorkerTelemetry> workers;
+};
+
+// 1 回の試行 (測り直しを含む) の記録 (docs/PHASE1_PLAN.md P3.9)。採用しなかった回も残す
+struct AttemptRecord {
+  int attempt = 1;                 // 1 始まり
+  bool adopted = false;
+  int wait_ms = -1;                // 回復待ちの時間 (待っていなければ -1)
+  std::vector<double> check_ghz;   // 回復の確認ごとの値 (順に)
+  bool recovered = true;
+  bool recheck_budget_exhausted = false;  // 確かめ直しの合計の上限で打ち切った
+  bool valid = false;
+  bool stable = false;
+  double spread = 0.0;
+  std::int64_t median_ns_per_unit = 0;
+  std::vector<std::int64_t> ns_per_unit;  // 本計測の窓
+  std::vector<std::int64_t> units;        // 本計測の窓
+  int touches = 0;                 // この回の間 (休みの開始から、計測の終わりまで) の画面へのタッチの数
+  std::int64_t t_start_ms = 0;     // 負荷の開始 (スイートの開始から)
+};
+
 struct TestResult {
   std::string id;
   std::string name;
   std::string category;
   int threads = 1;
-  std::int64_t reference_ns = 0;
-  std::int64_t warmup_ns = 0;
-  std::vector<std::int64_t> runs_ns;  // 本計測の生の時間
-  std::int64_t median_ns = 0;
-  double score = 0.0;
-  bool valid = false;                 // チェックサムが全回一致したか
-  std::uint64_t checksum = 0;
-  std::uint64_t expected_checksum = 0;
-  std::string error;                  // 例外などで失敗した場合のメッセージ
-  std::vector<RunDetail> run_details; // ウォームアップを含む各回の内訳 (切り分け用)
-  Conditions conditions_before;       // テスト開始時の端末の状態
-  Conditions conditions_after;        // テスト終了時の端末の状態
+  int window_ms = 0;
+  std::int64_t reference_ns_per_unit = 0;
+  std::int64_t median_ns_per_unit = 0;  // 本計測の窓の ns_per_unit の中央値
+  double score = 0.0;                   // reference_ns_per_unit / median_ns_per_unit * 1000
+  bool valid = false;                   // 照合が通り、最後まで完了し、本計測の窓に 0 がない
+  bool checksum_ok = false;
+  std::uint64_t checksum = 0;           // 最後に照合した値 (食い違いがあれば、最初に食い違った値)
+  std::uint64_t expected_checksum = 0;  // 照合 1 回ぶんの正しい値
+  std::string error;                    // 例外などで失敗した場合のメッセージ
+  std::vector<WindowRecord> windows;    // 採用した回の窓 (ウォームアップの窓から)
+  std::vector<WorkerTelemetry> workers; // 採用した回の、ワーカーごとのクロック
+  std::int64_t t_start_ms = 0;          // 採用した回の負荷の開始 (スイートの開始から)
+  std::vector<std::int64_t> cpu_khz_before;  // 計測直前の各コア周波数 (OS 報告値, -1 = 読めない)
+  std::vector<std::int64_t> cpu_khz_after;   // 計測直後の各コア周波数
+  std::vector<std::int64_t> cpu_cap_khz;     // 計測直前の各コアの周波数上限 (scaling_max_freq)
+  Conditions conditions_before;         // テスト開始時の端末の状態
+  Conditions conditions_after;          // テスト終了時の端末の状態
 
-  // v0.2.0: 段階と状態の判定
+  // 段階と状態の判定
   std::string phase;        // "peak" / "sustained"
   int attempts = 1;         // 測った回数 (安定しなければ測り直す)
-  double spread = 0.0;      // 本計測の (最大 - 最小) / 中央値
+  double spread = 0.0;      // 本計測の窓の ns_per_unit の (最大 - 最小) / 中央値
   bool stable = false;      // spread が基準以下か
-  double ghz = 0.0;         // 計測時の実効クロック (各回の前後の推定値の中央値。マルチは全スレッド平均)
+  double ghz = 0.0;         // 計測時の実効クロック (前後の推定値 (全ワーカー) のうち、正の値の平均)
   int wait_ms = -1;         // peak: 計測前の回復待ち時間 (待っていない場合 -1)
-  bool recovered = true;    // peak: 待ち時間内に基準クロックまで回復したか
-  double recovery_ghz = 0.0;  // peak: 回復判定時の全コア実効クロック
+  bool recovered = true;    // peak: 確かめ直しの上限までに基準クロックまで回復したか
+  double recovery_ghz = 0.0;  // peak: 最後の確認の全コア実効クロック
+  std::vector<double> check_ghz;          // peak: 採用した回の確認ごとの値
+  bool recheck_budget_exhausted = false;  // peak: 採用した回で、確かめ直しの合計の上限に達した
 
-  // v0.2.2: このテストの間 (最初の休みの開始から、最後の計測の終わりまで) の画面へのタッチの数
+  // このテストの間 (最初の休みの開始から、最後の計測の終わりまで) の画面へのタッチの数
   int touches = 0;
+  std::vector<AttemptRecord> attempt_log;  // すべての回 (採用した回を含む)
 };
 
 struct PhaseResult {
@@ -53,6 +88,15 @@ struct PreconditionResult {
   int ms = 0;               // 事前負荷の時間
   double ghz = 0.0;         // 事前負荷の最後の全コア実効クロック
   bool settled = false;     // クロックが落ち着いたか (false = 上限時間で打ち切り)
+};
+
+// ピーク段階の確かめ直し (docs/DESIGN.md §5.5 手順 6・7。docs/PHASE1_PLAN.md P3.8)
+struct RecheckRecord {
+  int max_per_attempt = 0;  // 1 回の試行で確かめ直す回数の上限
+  int interval_ms = 0;      // 確かめ直しの前の休み
+  int budget_ms = 0;        // ピーク段階の合計の上限 (確かめ直しの前の休みだけを数える)
+  int used_ms = 0;          // 使った時間
+  bool exhausted = false;   // 合計の上限で打ち切ったことがあるか
 };
 
 // 計測中の画面へのタッチの記録 (v0.2.2。docs/PHASE1_PLAN.md P3.11)。判定とスコアには使わない
@@ -77,14 +121,17 @@ struct SuiteResult {
   std::string started_utc;  // 計測を始めた時刻 (UTC、例 "2026-11-15T01:23:45Z")。要約のパートの見出しで実行を見分ける
   BuildInfo build;
   std::map<std::string, std::string> device;  // プラットフォーム層から渡される機種情報
-  int warmup_runs = 0;
-  int measured_runs = 0;
+  int warmup_windows = 0;
+  int measured_windows = 0;
   int logical_cores = 0;
   std::vector<TestResult> tests;    // 全段階のテスト (phase で区別)
   std::vector<PhaseResult> phases;
   double overall_score = 0.0;  // 最初の段階 (通常は peak) のスコア
   double retention = 0.0;      // 持続率 = sustained / peak (両方あるとき)
-  double baseline_ghz = 0.0;   // 開始時の全コア実効クロック (回復判定の基準)
+  double start_touch_ghz = 0.0;  // 開始のタッチ直後の全コア実効クロック (記録するだけ。docs/DESIGN.md §5.5 手順 1)
+  int start_wait_ms = 0;         // 開始待ちの長さ (§5.5 手順 2)
+  double baseline_ghz = 0.0;     // 開始待ちの後の全コア実効クロック (回復判定の基準。§5.5 手順 3)
+  RecheckRecord recheck;
   PreconditionResult precondition;
   bool valid = false;          // 全テストが valid か
   bool cancelled = false;      // 利用者が中止した

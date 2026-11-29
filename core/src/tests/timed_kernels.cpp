@@ -11,13 +11,13 @@ namespace mb::detail {
 // ---- 篩 ----------------------------------------------------------------------
 
 void SieveTimedKernel::prepare(int workers) {
-  // limit の平方根 (切り捨て。SieveKernel::prepare が使う値と同じ)。計測の外なので単純に求める
+  // limit の平方根 (切り捨て。0.2.x の SieveKernel::prepare と同じ値)。計測の外なので単純に求める
   std::uint32_t root = 0;
   while (static_cast<std::uint64_t>(root + 1) * (root + 1) <= limit_) ++root;
   state_ = std::vector<State>(static_cast<size_t>(workers));
   for (auto& s : state_) {
     s.scratch.segment.assign(kSieveSegmentBytes, 0);
-    // 計測中の再確保を避けるため予め確保しておく (SieveKernel::prepare と同じ大きさ)
+    // 計測中の再確保を避けるため予め確保しておく (0.2.x の SieveKernel::prepare と同じ大きさ)
     s.scratch.small.reserve(static_cast<size_t>(root) + 2);
     s.scratch.primes.reserve(static_cast<size_t>(root) + 2);
     s.scratch.next.reserve(static_cast<size_t>(root) + 2);
@@ -59,7 +59,7 @@ std::uint64_t SieveTimedKernel::observed_checksum(int worker) const {
 namespace {
 
 // 照合の重み。cpu_matmul.cpp の row_weight / col_weight と同じ値であること。
-// cpu_matmul.cpp を変えないために、ここにも置いてある (ファイルの冒頭の説明)。食い違えば、
+// 0.2.2 の版で cpu_matmul.cpp を変えないために、ここにも置いた (docs/PHASE1_PLAN.md P7 の PR-C)。食い違えば、
 // ユニットテスト (matmul_checksum_rows_adds_up_to_whole) と、カーネルの照合が失敗する
 inline int row_weight(int i) { return (i % 7) + 1; }
 inline int col_weight(int j) { return (j % 5) + 1; }
@@ -166,6 +166,57 @@ std::uint64_t MatmulPieceKernel::observed_checksum(int worker) const {
 }
 
 void MatmulPieceKernel::release() {
+  a_.clear();
+  b_.clear();
+  state_.clear();
+}
+
+// ---- 行列積 1 回 (診断) ----------------------------------------------------------
+
+void MatmulWholeKernel::prepare(int workers) {
+  const size_t elems = static_cast<size_t>(n_) * n_;
+  a_.assign(elems, 0.0);
+  b_.assign(elems, 0.0);
+  matmul_fill_inputs(a_.data(), b_.data(), n_);
+  expected_ = matmul_expected_checksum(a_.data(), b_.data(), n_);
+  state_ = std::vector<State>(static_cast<size_t>(workers));
+  for (auto& s : state_) s.c.assign(elems, 0.0);
+}
+
+void MatmulWholeKernel::begin(int worker) {
+  State& s = state_[static_cast<size_t>(worker)];
+  s.verified = 0;
+  s.ok = true;
+  s.last = 0;
+  s.first_bad = 0;
+}
+
+// 0.2.x の MatmulKernel::run_unit と同じ処理 (全体のゼロ埋め → matmul_blocked → matmul_checksum)
+void MatmulWholeKernel::run_unit(int worker) {
+  State& s = state_[static_cast<size_t>(worker)];
+  std::memset(s.c.data(), 0, s.c.size() * sizeof(double));
+  matmul_blocked(a_.data(), b_.data(), s.c.data(), n_, kMatmulBlock);
+  const std::uint64_t checksum = matmul_checksum(s.c.data(), n_);
+  do_not_optimize(checksum);
+  if (checksum != expected_ && s.ok) {
+    s.ok = false;
+    s.first_bad = checksum;
+  }
+  s.last = checksum;
+  ++s.verified;
+}
+
+bool MatmulWholeKernel::checksum_ok(int worker) const {
+  const State& s = state_[static_cast<size_t>(worker)];
+  return s.verified > 0 && s.ok;
+}
+
+std::uint64_t MatmulWholeKernel::observed_checksum(int worker) const {
+  const State& s = state_[static_cast<size_t>(worker)];
+  return s.ok ? s.last : s.first_bad;
+}
+
+void MatmulWholeKernel::release() {
   a_.clear();
   b_.clear();
   state_.clear();

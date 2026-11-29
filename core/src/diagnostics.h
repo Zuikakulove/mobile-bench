@@ -5,8 +5,9 @@
 //    の値を並べて記録する (§6 V22)。ピーク段階の判定には使わない
 // 3. コアの種類ごとの性能: クラスタごとにスレッドを固定 (Android/Linux) し、
 //    1 クロックあたりの性能 (Mcycles/unit, flops/cycle) を 1 スレッド / 全スレッドで測る。
-//    固定時間方式の単位の案 (篩 上限 100 万、行列積 n=576) も測る (§6 V21)
-// 4. 行列サイズの掃引: キャッシュに収まる / 収まらないサイズでの GFLOPS
+//    スコア対象の単位 (篩 上限 100 万、行列積 n=576 の 1 片) の時間と、いちばん長かった 1 単位も測る (§6 V21)。
+//    篩 上限 4000 万と行列積 n=128 は、ビルドの間の比較 (§6 V24) のために 0.2.x と同じ処理で測る
+// 4. 行列サイズの掃引: キャッシュに収まる / 収まらないサイズでの GFLOPS (行列積の片を固定時間方式の窓で測る)
 #pragma once
 
 #include <atomic>
@@ -18,7 +19,7 @@
 
 namespace mb::detail {
 
-using StepCallback = std::function<void(const std::string& label, bool warmup)>;
+using StepCallback = std::function<void(const std::string& label)>;
 
 struct DiagnosticsOptions {
   // 状態を確かめるクロックの比較 (§6 V22 は 10 個以上を求める)。休みと負荷の長さは
@@ -46,10 +47,12 @@ ClockProbeComparison run_clock_probe_comparison(int threads, int samples, int re
                                                 const std::atomic<bool>& cancelled, const StepCallback& on_step);
 // 候補 (b) を推定する時点 (負荷の開始から)。max(load_ms - 15, load_ms / 2)
 int clock_probe_inload_at_ms(int load_ms);
-// kernel: "sieve" (上限 4000 万) / "sieve1m" (上限 100 万) / "matmul128" / "matmul576"
+// kernel: "sieve" (上限 4000 万) / "sieve1m" (上限 100 万) / "matmul128" (n=128 の 1 回) / "matmul576p" (n=576 の 1 片)。
+// 計測の前に、1 スレッドあたり warmup_units 単位を実行する (負なら、カーネルの既定。matmul576p は 81、ほかは 1)
 ClusterMeasure run_cluster_measure(const std::string& kernel, const std::vector<std::vector<int>>& masks,
-                                   int units_per_thread);
+                                   int units_per_thread, int warmup_units = -1);
+// 行列積の片 (n) を、窓 window_ms × (ウォームアップ 1 + 本計測 3) で測る。窓の長さはテストでだけ短くする
 std::vector<MatmulSweepPoint> run_matmul_sweep(int threads, const std::atomic<bool>& cancelled,
-                                               const StepCallback& on_step);
+                                               const StepCallback& on_step, int window_ms);
 
 }  // namespace mb::detail

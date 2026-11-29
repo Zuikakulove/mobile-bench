@@ -16,9 +16,9 @@ std::string arch_name();    // "arm64" / "x86_64" / ...
 std::string compiler_name();
 int logical_cpu_count();    // 構成上の論理コア数 (オフラインのコアも含む)
 
-// 計測用ワーカースレッドの開始時に呼ぶ。OS ごとの「前面アプリの通常処理」相当の
-// 優先度に揃える。iOS は QoS で P/E コアの割り当てが変わるため USER_INITIATED を
-// 明示する (計測を開始するアプリ側のスレッドも同じ QoS にしている)。
+// 計測用のスレッドの開始時に呼ぶ (WorkerPool のワーカー、診断のスレッド、Runner::run の呼び出しスレッド)。
+// OS ごとの「前面アプリの通常処理」相当の優先度に揃える。iOS は QoS で P/E コアの割り当てが変わるため
+// USER_INITIATED を明示する (0.3.0 から、アプリ側のスレッドでは設定せず、core のここだけで設定する)。
 // Android / Linux は既定の優先度のまま (Kotlin の Dispatchers.Default と同等)。
 void configure_benchmark_thread();
 

@@ -6,13 +6,6 @@
 
 namespace mb::detail {
 
-namespace {
-
-inline int row_weight(int i) { return (i % 7) + 1; }
-inline int col_weight(int j) { return (j % 5) + 1; }
-
-}  // namespace
-
 void matmul_fill_inputs(double* a, double* b, int n) {
   for (int i = 0; i < n; ++i) {
     for (int k = 0; k < n; ++k) {

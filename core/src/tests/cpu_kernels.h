@@ -36,6 +36,12 @@ std::uint64_t count_primes_simple(std::uint32_t limit);
 inline constexpr int kMatmulSize = 576;  // N x N (ブロックサイズの倍数)
 inline constexpr int kMatmulBlock = 64;
 
+// 照合の重み付き総和 sum_ij w_i * C_ij * v_j の重み (w_i = row_weight(i)、v_j = col_weight(j))。
+// matmul_checksum、matmul_expected_checksum (cpu_matmul.cpp) と matmul_checksum_rows (timed_kernels.cpp) が使う。
+// 定義はここの 1 か所だけにする (0.3.0。docs/PHASE1_PLAN.md P7 の PR-D)
+inline int row_weight(int i) { return (i % 7) + 1; }
+inline int col_weight(int j) { return (j % 5) + 1; }
+
 // C = A * B (C は事前にゼロであること)
 void matmul_blocked(const double* a, const double* b, double* c, int n, int block);
 // 重み付き総和 sum_ij w_i * C_ij * v_j を整数として返す

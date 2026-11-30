@@ -80,23 +80,4 @@ std::uint64_t count_primes_simple(std::uint32_t limit) {
   return count;
 }
 
-void SieveKernel::prepare(int workers) {
-  scratch_.assign(static_cast<size_t>(workers), SieveScratch{});
-  for (auto& s : scratch_) {
-    s.segment.assign(kSieveSegmentBytes, 0);
-    // 計測中の再確保を避けるため予め確保しておく
-    const std::uint32_t root = isqrt_u32(limit_);
-    s.small.reserve(static_cast<size_t>(root) + 2);
-    s.primes.reserve(static_cast<size_t>(root) + 2);
-    s.next.reserve(static_cast<size_t>(root) + 2);
-  }
-}
-
-std::uint64_t SieveKernel::run_unit(int worker) {
-  const std::uint64_t count =
-      count_primes_segmented(limit_, kSieveSegmentBytes, scratch_[static_cast<size_t>(worker)]);
-  do_not_optimize(count);
-  return count;
-}
-
 }  // namespace mb::detail

@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * core が返す JSON (schema_version 7) の表示用モデル。
+ * core が返す JSON (schema_version 8) の表示用モデル。
  * スコア計算などは一切行わず、JSON の値を読んで表示しやすい形にまとめるだけ。
  */
 data class BenchmarkResult(
@@ -36,28 +36,34 @@ data class BenchmarkResult(
         val id: String,
         val name: String,
         val threads: Int,
-        val medianNs: Long,
+        /** 本計測の窓の「1 単位あたりの時間」の中央値 (ns)。スコア = referenceNsPerUnit / medianNsPerUnit * 1000 */
+        val medianNsPerUnit: Long,
+        val referenceNsPerUnit: Long,
+        val windowMs: Int,
         val score: Double,
         val valid: Boolean,
         val error: String?,
-        val runs: List<RunEntry>,
+        /** 採用した回の窓 (ウォームアップの窓を含む) */
+        val windows: List<WindowEntry>,
         val stable: Boolean,
         val spread: Double,
         val attempts: Int,
         val ghz: Double,
         val waitMs: Int,
         val recovered: Boolean,
+        /** 回復待ちの確認ごとの全コア実効クロック (GHz) */
+        val checkGhz: List<Double>,
+        /** 確かめ直しの合計の上限で打ち切ったか */
+        val recheckBudgetExhausted: Boolean,
     )
 
-    /** 1 回の計測の内訳 (ウォームアップ含む)。 */
-    data class RunEntry(
+    /** 窓 1 つの内訳。 */
+    data class WindowEntry(
         val warmup: Boolean,
-        val ns: Long,
+        val units: Long,
+        val nsPerUnit: Long,
         val cpus: List<Int>,
-        val ghzBefore: Double,   // シングル: そのスレッド / マルチ: 全ワーカーの平均
-        val ghzAfter: Double,
-        val unitsPerWorker: List<Int>,
-        val unitNs: List<Long>,  // シングルのみ
+        val unitsPerWorker: List<Long>,
     )
 
     data class Topology(
@@ -90,17 +96,21 @@ data class BenchmarkResult(
                     id = t.getString("id"),
                     name = t.getString("name"),
                     threads = t.getInt("threads"),
-                    medianNs = t.getLong("median_ns"),
+                    medianNsPerUnit = t.getLong("median_ns_per_unit"),
+                    referenceNsPerUnit = t.getLong("reference_ns_per_unit"),
+                    windowMs = t.optInt("window_ms", 0),
                     score = t.getDouble("score"),
                     valid = t.getBoolean("valid"),
                     error = t.optString("error").takeIf { it.isNotEmpty() },
-                    runs = t.optJSONArray("run_details")?.objects()?.map(::parseRun).orEmpty(),
+                    windows = t.optJSONArray("windows")?.objects()?.map(::parseWindow).orEmpty(),
                     stable = t.optBoolean("stable", true),
                     spread = t.optDouble("spread", 0.0),
                     attempts = t.optInt("attempts", 1),
                     ghz = t.optDouble("ghz", 0.0),
                     waitMs = t.optInt("wait_ms", -1),
                     recovered = t.optBoolean("recovered", true),
+                    checkGhz = t.optJSONArray("check_ghz")?.doubles().orEmpty(),
+                    recheckBudgetExhausted = t.optBoolean("recheck_budget_exhausted", false),
                 )
             }
             val diag = root.optJSONObject("diagnostics")
@@ -132,21 +142,15 @@ data class BenchmarkResult(
             )
         }
 
-        private fun parseRun(r: JSONObject): RunEntry {
-            val workers = r.optJSONArray("workers")?.objects().orEmpty()
-            val unitCpus = r.optJSONArray("unit_cpus")?.ints().orEmpty()
-            val cpus = (unitCpus + workers.flatMap { it.optJSONArray("cpus")?.ints().orEmpty() })
-                .filter { it >= 0 }.distinct().sorted()
-            fun avg(key: String) = workers.map { it.optDouble(key, 0.0) }.filter { it > 0 }
-                .takeIf { it.isNotEmpty() }?.average() ?: 0.0
-            return RunEntry(
-                warmup = r.optBoolean("warmup"),
-                ns = r.optLong("ns"),
+        private fun parseWindow(w: JSONObject): WindowEntry {
+            val workers = w.optJSONArray("workers")?.objects().orEmpty()
+            val cpus = workers.flatMap { it.optJSONArray("cpus")?.ints().orEmpty() }.filter { it >= 0 }.distinct().sorted()
+            return WindowEntry(
+                warmup = w.optBoolean("warmup"),
+                units = w.optLong("units"),
+                nsPerUnit = w.optLong("ns_per_unit"),
                 cpus = cpus,
-                ghzBefore = avg("ghz_before"),
-                ghzAfter = avg("ghz_after"),
-                unitsPerWorker = workers.map { it.optInt("units") },
-                unitNs = r.optJSONArray("unit_ns")?.longs().orEmpty(),
+                unitsPerWorker = workers.map { it.optLong("units") },
             )
         }
 
@@ -181,6 +185,7 @@ data class BenchmarkResult(
         private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
         private fun JSONArray.ints(): List<Int> = (0 until length()).map { getInt(it) }
         private fun JSONArray.longs(): List<Long> = (0 until length()).map { getLong(it) }
+        private fun JSONArray.doubles(): List<Double> = (0 until length()).map { getDouble(it) }
         private fun JSONArray.strings(): List<String> = (0 until length()).map { getString(it) }
     }
 }

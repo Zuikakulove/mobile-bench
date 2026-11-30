@@ -10,7 +10,7 @@ iOS と Android の端末性能を、同じ数値の基準で比べるベンチ�
 
 - `core/` 計測ロジック(C++17)。Android / iOS / Linux で同一ソース
   - `include/mobilebench/` 公開 API。`runner.h`(`mb::Runner`、`RunPolicy`)、`benchmark_test.h`(`mb::BenchmarkTest`)、`result.h`、`reference_times.h`(基準値)、`version.h`、`build_profile.h`
-  - `src/runner.cpp` 計測手順 / `src/registry.cpp` 既定スイート / `src/tests/` テスト本体 / `src/platform.*` OS 依存処理
+  - `src/runner.cpp` 計測手順 / `src/registry.cpp` 既定スイート / `src/window_recorder.h` 窓の数え方 / `src/tests/` テスト本体(`timed_kernels.*` 固定時間方式の単位、`timed_unit_test.h` 窓を続けて測るテスト)/ `src/platform.*` OS 依存処理
   - `tests/` ユニットテスト(`mini_test.h`)/ `tools/cli_main.cpp` CLI / `cmake/MobileBenchFlags.cmake` コンパイルフラグ
 - `android/` Kotlin + Jetpack Compose。`app/src/main/cpp/jni_bridge.cpp` が core を呼ぶ(`libmobilebench_jni.so`)
 - `ios/` SwiftUI + Objective-C++ ブリッジ。`project.yml`(XcodeGen)から Xcode プロジェクトを生成する
@@ -21,9 +21,10 @@ iOS と Android の端末性能を、同じ数値の基準で比べるベンチ�
 
 ```bash
 cmake -S core -B build && cmake --build build --parallel
-ctest --test-dir build --output-on-failure        # 約 1 分半
+ctest --test-dir build --output-on-failure        # 約 1 分強
 ./build/tests/mobilebench_tests <テスト名の一部>    # ユニットテストを絞って実行
-./build/mobilebench_cli --only cpu.single.sieve   # 1 テストだけ計測して JSON を出力
+./build/mobilebench_cli --only cpu.single.sieve   # 1 テストだけ計測して JSON を出力 (開始待ち 10 秒を含む)
+./build/mobilebench_cli --only cpu.single.sieve --start-wait-ms 100   # 開始待ちを縮める (確認用。正式な手順は既定値)
 ```
 
 - core を変更したら、コミット前に上の `ctest` を通す。
@@ -68,12 +69,10 @@ ctest --test-dir build --output-on-failure        # 約 1 分半
 
 ## 決定に実装が追いついていない点(解消したらこの節から消す)
 
-- 計測はまだ固定仕事量方式(`core/src/registry.cpp` の単位数、`UnitBasedTest::run_once`)。マルチの 16 単位は D9 に反する調整で、固定時間方式への移行で廃止する。
-  - この方式のマルチのスコアは、基準機で、端末の状態が同じまま 24% 動いた(`docs/DESIGN.md` §1.7)。現行のマルチのスコアと「不安定」の印を、端末の比較や状態の判断に使わない。0.2.0 と 0.2.1 の間でも、基準機の遅いコアの篩が約 3 割遅くなった(原因は未確認)。ビルドの違うスコアを比べない。
-- `reference_times.h` は開発用 x86_64 環境の暫定値。基準機の実測値に替えるまで、スコアを基準機の基準として扱わない。
+- 0.2.x(固定仕事量方式)のマルチのスコアは、基準機で、端末の状態が同じまま 24% 動いた(`docs/DESIGN.md` §1.7)。0.2.x のマルチのスコアと「不安定」の印を、端末の比較や状態の判断に使わない。0.2.0 と 0.2.1 の間でも、基準機の遅いコアの篩が約 3 割遅くなった(原因は未確認)。ビルドの違うスコアを比べない。0.3.0 で固定時間方式に移したが、受け入れ基準(V14)はまだ確かめていない。
+- `reference_times.h` は開発用 x86_64 環境の暫定値(0.3.0 の CLI で測った「1 単位あたりの時間」)。基準機の実測値に替えるまで、スコアを基準機の基準として扱わない。
 - 分野別の総合スコア、メモリテスト、GPU テスト、計測中表示、「暫定」の表示は未実装。iOS はシミュレータ向けビルドのみ。
-- ピークの手順は現行のまま(基準クロックは開始のタッチの直後、回復待ちは最大 60 秒、開始待ちなし)。HONOR 端末では回復待ちが成立しない(0.2.1 の実測で、8 本とも 62 秒待って「回復せず」)。
-  - 状態の判定に使うクロックも現行の求め方のまま。§5.5 の案は実機で不採用になった。診断モードの比較は、0.2.2 で次の候補 (a)(b) に入れ替えた(現行の値と並べて記録するだけで、判定には使わない)。どれを採るかは V22 の実機の結果で決める。
+- 状態の判定に使うクロックは現行の求め方のまま(0.3.0 の §5.5 の手順でも同じ)。§5.5 の案は実機で不採用になった。診断モードの比較は、0.2.2 で次の候補 (a)(b) に入れ替えた(現行の値と並べて記録するだけで、判定には使わない)。どれを採るかは V22 の実機の結果で決める。
 
 ## 守るべき制約
 
@@ -96,8 +95,8 @@ ctest --test-dir build --output-on-failure        # 約 1 分半
 
 ## テストを追加する手順
 
-1. `core/src/tests/` に `mb::BenchmarkTest` の実装を足す。準備は `setup()` に置き、計測対象だけを計測区間に入れる。
-2. `reference_times.h` に基準値を、`core/src/registry.cpp` に登録を足す。`TestInfo.id` は一度決めたら変えない。
+1. `core/src/tests/` に処理単位を足す。CPU 系は `mb::detail::TimedKernel`(`timed_kernels.h`)として書き、`TimedUnitTest` に載せる(準備は `prepare()`、1 単位は `run_unit()`、照合はカーネルの中)。別の形にするときは `mb::BenchmarkTest::run_windows` を実装する。準備は `setup()` に置き、計測対象だけを計測区間に入れる。
+2. `reference_times.h` に基準値(1 単位あたりの時間)を、`core/src/registry.cpp` に登録(`category` と `window_ms` を含む)を足す。`TestInfo.id` は一度決めたら変えない。
 3. `core/CMakeLists.txt` の `add_library` にソースを足す(iOS は `core/src` 以下を自動で取り込む)。
 4. `core/tests/` にユニットテストを足し、`benchmark_version` を上げる。
 

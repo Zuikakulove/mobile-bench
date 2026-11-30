@@ -4,7 +4,7 @@
 // .github/workflows/ios.yml が、BenchmarkResult.swift とこのファイルを swiftc でコンパイルして実行する:
 //   swift_parse_check <JSON のパス>
 // 読めない (例外が出る) か、tests / summary_parts / diagnostics.matmul_sweep が空か、
-// interrupted / interruption (schema 7) が読めなければ、終了コード 1 で終わる。
+// interrupted / interruption (schema 7) か、窓ごとの値 (schema 8) が読めなければ、終了コード 1 で終わる。
 import Foundation
 
 let args = CommandLine.arguments
@@ -23,6 +23,16 @@ do {
     // schema 7 で足したキー (モデルでは省略可能にしているので、読めたことを確かめる)
     if result.interrupted == nil { errors.append("interrupted is missing") }
     if result.interruption == nil { errors.append("interruption is missing") }
+    // schema 8 (固定時間方式): 窓ごとの値 (省略可能にしているので、読めたことを確かめる)
+    if let t = result.tests.first {
+        if t.medianNsPerUnit <= 0 { errors.append("tests[0].median_ns_per_unit is not positive") }
+        if (t.windows ?? []).count != result.config.warmupWindows + result.config.measuredWindows {
+            errors.append("tests[0].windows has \((t.windows ?? []).count) windows")
+        }
+        if t.windowMs == nil { errors.append("tests[0].window_ms is missing") }
+        if t.checkGhz == nil { errors.append("tests[0].check_ghz is missing") }
+        if t.recheckBudgetExhausted == nil { errors.append("tests[0].recheck_budget_exhausted is missing") }
+    }
     print("benchmark_version \(result.benchmarkVersion), tests \(result.tests.count), " +
           "summary_parts \(result.summaryParts?.count ?? 0), matmul_sweep \(result.diagnostics?.matmulSweep.count ?? 0), " +
           "interrupted \(result.interrupted.map { String($0) } ?? "nil"), " +

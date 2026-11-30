@@ -20,14 +20,15 @@ void write_fixed_array(JsonWriter& w, const std::vector<double>& values, int dec
   w.end_array();
 }
 
-void write_workers(JsonWriter& w, const std::vector<WorkerTelemetry>& workers) {
+// ワーカーごとのクロック (tests[].workers、diagnostics.matmul_sweep[].mt_workers)。units は掃引でだけ出す
+void write_workers(JsonWriter& w, const std::vector<WorkerTelemetry>& workers, bool with_units) {
   w.begin_array();
   for (const auto& wk : workers) {
     w.begin_object();
     w.key("worker"); w.value(wk.worker);
-    w.key("units"); w.value(wk.units);
-    w.key("busy_ns"); w.value(wk.busy_ns);
-    w.key("cpus"); write_int_array(w, wk.cpus);
+    if (with_units) {
+      w.key("units"); w.value(wk.units);
+    }
     w.key("ghz_before"); w.value_fixed(wk.ghz_before, 3);
     w.key("ghz_after"); w.value_fixed(wk.ghz_after, 3);
     if (wk.ghz_load_avg > 0) {
@@ -39,20 +40,52 @@ void write_workers(JsonWriter& w, const std::vector<WorkerTelemetry>& workers) {
   w.end_array();
 }
 
-void write_run_detail(JsonWriter& w, const RunDetail& d) {
-  w.begin_object();
-  w.key("warmup"); w.value(d.warmup);
-  w.key("ns"); w.value(d.ns);
-  w.key("t_start_ms"); w.value(d.t_start_ms);
-  if (!d.telemetry.unit_ns.empty()) {
-    w.key("unit_ns"); write_int_array(w, d.telemetry.unit_ns);
-    w.key("unit_cpus"); write_int_array(w, d.telemetry.unit_cpus);
+void write_windows(JsonWriter& w, const std::vector<WindowRecord>& windows) {
+  w.begin_array();
+  for (const auto& win : windows) {
+    w.begin_object();
+    w.key("warmup"); w.value(win.warmup);
+    w.key("units"); w.value(win.units);
+    w.key("ns_per_unit"); w.value(win.ns_per_unit);
+    w.key("units_per_sec"); w.value_fixed(win.units_per_sec, 3);
+    w.key("workers");
+    w.begin_array();
+    for (const auto& x : win.workers) {
+      w.begin_inline_object();
+      w.key("units"); w.value(x.units);
+      w.key("ns"); w.value(x.ns);
+      w.key("cpus"); write_int_array(w, x.cpus);
+      w.key("unit_ns_min"); w.value(x.unit_ns_min);
+      w.key("unit_ns_max"); w.value(x.unit_ns_max);
+      w.end_object();
+    }
+    w.end_array();
+    w.end_object();
   }
-  w.key("workers"); write_workers(w, d.telemetry.workers);
-  w.key("cpu_khz_before"); write_int_array(w, d.cpu_khz_before);
-  w.key("cpu_khz_after"); write_int_array(w, d.cpu_khz_after);
-  w.key("cpu_cap_khz"); write_int_array(w, d.cpu_cap_khz);
-  w.end_object();
+  w.end_array();
+}
+
+void write_attempts(JsonWriter& w, const std::vector<AttemptRecord>& attempts) {
+  w.begin_array();
+  for (const auto& a : attempts) {
+    w.begin_object();
+    w.key("attempt"); w.value(a.attempt);
+    w.key("adopted"); w.value(a.adopted);
+    w.key("wait_ms"); w.value(a.wait_ms);
+    w.key("check_ghz"); write_fixed_array(w, a.check_ghz, 3);
+    w.key("recovered"); w.value(a.recovered);
+    w.key("recheck_budget_exhausted"); w.value(a.recheck_budget_exhausted);
+    w.key("valid"); w.value(a.valid);
+    w.key("stable"); w.value(a.stable);
+    w.key("spread"); w.value_fixed(a.spread, 4);
+    w.key("median_ns_per_unit"); w.value(a.median_ns_per_unit);
+    w.key("ns_per_unit"); write_int_array(w, a.ns_per_unit);
+    w.key("units"); write_int_array(w, a.units);
+    w.key("touches"); w.value(a.touches);
+    w.key("t_start_ms"); w.value(a.t_start_ms);
+    w.end_object();
+  }
+  w.end_array();
 }
 
 void write_conditions(JsonWriter& w, const Conditions& c) {
@@ -155,6 +188,7 @@ void write_diagnostics(JsonWriter& w, const Diagnostics& d) {
       w.key("pinned"); w.value(m.pinned);
       w.key("units_per_thread"); w.value(m.units_per_thread);
       w.key("ms_per_unit"); w.value_fixed(m.ms_per_unit, 4);
+      w.key("max_ms_per_unit"); w.value_fixed(m.max_ms_per_unit, 4);
       w.key("ghz_load"); w.value_fixed(m.ghz_load, 3);
       w.key("mcycles_per_unit"); w.value_fixed(m.mcycles_per_unit, 3);
       w.key("gflops"); w.value_fixed(m.gflops, 3);
@@ -175,21 +209,15 @@ void write_diagnostics(JsonWriter& w, const Diagnostics& d) {
     w.begin_object();
     w.key("n"); w.value(p.n);
     w.key("threads"); w.value(p.threads);
-    w.key("st_units"); w.value(p.st_units);
-    w.key("mt_units"); w.value(p.mt_units);
     w.key("st_working_set_bytes"); w.value(p.st_working_set_bytes);
     w.key("mt_working_set_bytes"); w.value(p.mt_working_set_bytes);
-    w.key("st_runs_ns"); write_int_array(w, p.st_runs_ns);
-    w.key("mt_runs_ns"); write_int_array(w, p.mt_runs_ns);
-    w.key("st_median_ns"); w.value(p.st_median_ns);
-    w.key("mt_median_ns"); w.value(p.mt_median_ns);
     w.key("st_gflops"); w.value_fixed(p.st_gflops, 3);
     w.key("mt_gflops"); w.value_fixed(p.mt_gflops, 3);
     w.key("valid"); w.value(p.valid);
     w.key("st_ghz_load"); w.value_fixed(p.st_ghz_load, 3);
     w.key("mt_ghz_load"); w.value_fixed(p.mt_ghz_load, 3);
     w.key("st_cpus"); write_int_array(w, p.st_cpus);
-    w.key("mt_workers"); write_workers(w, p.mt_workers);
+    w.key("mt_workers"); write_workers(w, p.mt_workers, /*with_units=*/true);
     w.end_object();
   }
   w.end_array();
@@ -212,24 +240,29 @@ void write_diagnostics(JsonWriter& w, const Diagnostics& d) {
 // JSON スキーマ (schema_version を変えたら UI 側のパーサも更新すること)
 //
 // {
-//   "schema_version": 7,
-//   "benchmark_version": "0.1.0",
-//   "score_formula": "reference_ns / median_ns * 1000",
-//   "overall_score": 1234.567,          // 各テストスコアの幾何平均
+//   "schema_version": 8,
+//   "benchmark_version": "0.3.0",
+//   "score_formula": "reference_ns_per_unit / median_ns_per_unit * 1000",
+//   "overall_score": 1234.567,          // 最初の段階 (peak) のスコア (各テストスコアの幾何平均)
+//   "scores": { "peak": {...}, "sustained": {...}, "retention" },
 //   "valid": true, "cancelled": false, "interrupted": false, "interruption": "",
 //   "input": { "touches": 0, "touch_ms": [...] },   // 計測中の画面へのタッチ (判定には使わない)
-//   "config": { "warmup_runs": 1, "measured_runs": 5, "logical_cores": 8 },
+//   "config": { "warmup_windows": 1, "measured_windows": 5, "logical_cores": 8, "diagnostics",
+//               "start_touch_ghz", "start_wait_ms", "baseline_ghz",
+//               "recheck": { "max_per_attempt", "interval_ms", "budget_ms", "used_ms", "exhausted" },
+//               "precondition": { "ms", "ghz", "settled" } },
 //   "build":  { "os", "arch", "compiler", "flags_profile", "flags", "optimized" },
 //   "device": { ...プラットフォーム層から渡された情報... },
-//   "tests": [ { "id", "name", "category", "threads", "reference_ns", "warmup_ns",
-//                "runs_ns": [...], "median_ns", "score", "valid",
-//                "checksum", "expected_checksum",
-//                "run_details": [ { "warmup", "ns", "t_start_ms", "unit_ns", "unit_cpus",
-//                                   "workers": [ { "worker", "units", "busy_ns", "cpus",
-//                                                  "ghz_before", "ghz_after" } ],
-//                                   "cpu_khz_before", "cpu_khz_after" } ] } ],
+//   "tests": [ { "phase", "id", "name", "category", "threads", "window_ms", "reference_ns_per_unit",
+//                "median_ns_per_unit", "score", "valid", "checksum_ok", "stable", "spread", "attempts", "ghz",
+//                "wait_ms", "recovered", "recovery_ghz", "check_ghz", "recheck_budget_exhausted", "touches",
+//                "checksum", "expected_checksum", "t_start_ms", "cpu_khz_before", "cpu_khz_after", "cpu_cap_khz",
+//                "workers": [ { "worker", "ghz_before", "ghz_after" } ],
+//                "windows": [ { "warmup", "units", "ns_per_unit", "units_per_sec",
+//                               "workers": [ { "units", "ns", "cpus", "unit_ns_min", "unit_ns_max" } ] } ],
+//                "attempt_log": [ { "attempt", "adopted", "wait_ms", "check_ghz", ... } ] } ],
 //   "cpu_topology": { "source", "max_khz", "capacity", "caches", "perf_levels" },
-//   "diagnostics": { "matmul_sweep": [...], "freq_samples": {...} }   // 診断モード時のみ
+//   "diagnostics": { "boost", "clock_probe", "clusters", "matmul_sweep", "freq_samples", ... }   // 診断モード時のみ
 //   "summary_parts": [ "...", ... ], "summary_text": "..."
 // }
 // schema 2 (benchmark 0.1.1): run_details / cpu_topology / diagnostics を追加
@@ -244,13 +277,23 @@ void write_diagnostics(JsonWriter& w, const Diagnostics& d) {
 // schema 7 (benchmark 0.2.2): interrupted / interruption (前面を離れたなどの中断)、input (画面へのタッチの数と時刻)、
 //                             tests[].touches、diagnostics.clock_probe.inload_at_ms と samples[].inload_ghz / inload_min /
 //                             inload_max を追加。diagnostics.clock_probe.count_from_ms と samples[].counted_* を削除
+// schema 8 (benchmark 0.3.0): 固定時間方式 (docs/PHASE1_PLAN.md P3.14)。score_formula を 1 単位あたりの時間の式に。
+//                             config.warmup_runs / measured_runs を warmup_windows / measured_windows に。
+//                             config.start_touch_ghz / start_wait_ms / recheck を追加。
+//                             tests[].reference_ns / warmup_ns / runs_ns / median_ns / run_details を削除し、
+//                             window_ms / reference_ns_per_unit / median_ns_per_unit / checksum_ok / check_ghz /
+//                             recheck_budget_exhausted / t_start_ms / cpu_khz_* / cpu_cap_khz / workers / windows /
+//                             attempt_log を追加。tests[].category は "cpu_single" / "cpu_multi"。
+//                             diagnostics.clusters[].measures[].max_ms_per_unit を追加し、kernel の "matmul576" を
+//                             "matmul576p" (n=576 の 1 片) に。diagnostics.matmul_sweep[] の st_units / mt_units /
+//                             st_runs_ns / mt_runs_ns / st_median_ns / mt_median_ns を削除
 std::string to_json(const SuiteResult& r, bool pretty) {
   detail::JsonWriter w(pretty);
   w.begin_object();
-  w.key("schema_version"); w.value(7);
+  w.key("schema_version"); w.value(8);
   w.key("benchmark_version"); w.value(r.benchmark_version);
   w.key("started_utc"); w.value(r.started_utc);
-  w.key("score_formula"); w.value("reference_ns / median_ns * 1000");
+  w.key("score_formula"); w.value("reference_ns_per_unit / median_ns_per_unit * 1000");
   w.key("overall_score"); w.value_fixed(r.overall_score, 3);  // = scores.peak.score (互換用)
   w.key("scores");
   w.begin_object();
@@ -276,11 +319,21 @@ std::string to_json(const SuiteResult& r, bool pretty) {
 
   w.key("config");
   w.begin_object();
-  w.key("warmup_runs"); w.value(r.warmup_runs);
-  w.key("measured_runs"); w.value(r.measured_runs);
+  w.key("warmup_windows"); w.value(r.warmup_windows);
+  w.key("measured_windows"); w.value(r.measured_windows);
   w.key("logical_cores"); w.value(r.logical_cores);
   w.key("diagnostics"); w.value(r.diagnostics_enabled);
+  w.key("start_touch_ghz"); w.value_fixed(r.start_touch_ghz, 3);
+  w.key("start_wait_ms"); w.value(r.start_wait_ms);
   w.key("baseline_ghz"); w.value_fixed(r.baseline_ghz, 3);
+  w.key("recheck");
+  w.begin_object();
+  w.key("max_per_attempt"); w.value(r.recheck.max_per_attempt);
+  w.key("interval_ms"); w.value(r.recheck.interval_ms);
+  w.key("budget_ms"); w.value(r.recheck.budget_ms);
+  w.key("used_ms"); w.value(r.recheck.used_ms);
+  w.key("exhausted"); w.value(r.recheck.exhausted);
+  w.end_object();
   w.key("precondition");
   w.begin_object();
   w.key("ms"); w.value(r.precondition.ms);
@@ -319,15 +372,12 @@ std::string to_json(const SuiteResult& r, bool pretty) {
     w.key("name"); w.value(t.name);
     w.key("category"); w.value(t.category);
     w.key("threads"); w.value(t.threads);
-    w.key("reference_ns"); w.value(t.reference_ns);
-    w.key("warmup_ns"); w.value(t.warmup_ns);
-    w.key("runs_ns");
-    w.begin_inline_array();
-    for (auto ns : t.runs_ns) w.value(ns);
-    w.end_array();
-    w.key("median_ns"); w.value(t.median_ns);
+    w.key("window_ms"); w.value(t.window_ms);
+    w.key("reference_ns_per_unit"); w.value(t.reference_ns_per_unit);
+    w.key("median_ns_per_unit"); w.value(t.median_ns_per_unit);
     w.key("score"); w.value_fixed(t.score, 3);
     w.key("valid"); w.value(t.valid);
+    w.key("checksum_ok"); w.value(t.checksum_ok);
     w.key("stable"); w.value(t.stable);
     w.key("spread"); w.value_fixed(t.spread, 4);
     w.key("attempts"); w.value(t.attempts);
@@ -335,6 +385,8 @@ std::string to_json(const SuiteResult& r, bool pretty) {
     w.key("wait_ms"); w.value(t.wait_ms);
     w.key("recovered"); w.value(t.recovered);
     w.key("recovery_ghz"); w.value_fixed(t.recovery_ghz, 3);
+    w.key("check_ghz"); write_fixed_array(w, t.check_ghz, 3);
+    w.key("recheck_budget_exhausted"); w.value(t.recheck_budget_exhausted);
     w.key("touches"); w.value(t.touches);
     // 64bit 値は JavaScript/Swift の Double で精度落ちしないよう文字列で出す
     w.key("checksum"); w.value(std::to_string(t.checksum));
@@ -343,12 +395,15 @@ std::string to_json(const SuiteResult& r, bool pretty) {
       w.key("error");
       w.value(t.error);
     }
+    w.key("t_start_ms"); w.value(t.t_start_ms);
+    w.key("cpu_khz_before"); write_int_array(w, t.cpu_khz_before);
+    w.key("cpu_khz_after"); write_int_array(w, t.cpu_khz_after);
+    w.key("cpu_cap_khz"); write_int_array(w, t.cpu_cap_khz);
     w.key("conditions_before"); write_conditions(w, t.conditions_before);
     w.key("conditions_after"); write_conditions(w, t.conditions_after);
-    w.key("run_details");
-    w.begin_array();
-    for (const auto& d : t.run_details) write_run_detail(w, d);
-    w.end_array();
+    w.key("workers"); write_workers(w, t.workers, /*with_units=*/false);
+    w.key("windows"); write_windows(w, t.windows);
+    w.key("attempt_log"); write_attempts(w, t.attempt_log);
     w.end_object();
   }
   w.end_array();

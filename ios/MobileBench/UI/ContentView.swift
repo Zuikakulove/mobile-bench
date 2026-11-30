@@ -27,7 +27,7 @@ struct ContentView: View {
 
                     switch viewModel.state {
                     case .idle:
-                        Text("「計測開始」を押すと CPU テストを「ピーク」と「持続」の 2 段階で実行します (1〜5 分かかります)。充電中・高温時はスコアが変わることがあります。")
+                        Text("「計測開始」を押すと CPU テストを「ピーク」と「持続」の 2 段階で実行します (約 1 分。端末の状態によっては 2 分ほど。診断モードではさらに約 1 分)。開始の直後に 10 秒の開始待ちがあります。端末を置いて、画面に触れないでください。充電中・高温時はスコアが変わることがあります。")
                     case .running(let info):
                         ProgressSection(info: info)
                     case .done(let result, let raw):
@@ -50,11 +50,18 @@ struct ContentView: View {
 private struct ProgressSection: View {
     let info: BenchmarkViewModel.RunningInfo
 
+    /// 待ちの残りと上限は、core の進捗 (waitMs と waitLimitMs) から求める
     private var status: String {
-        if info.waitMs >= 0 {
-            return info.phase == "peak" ? "回復待ち \(info.waitMs / 1000) 秒 (最大 60 秒)" : "事前負荷 \(info.waitMs / 1000) 秒"
+        if info.phase == "start_wait" {
+            let remaining = (max(0, info.waitLimitMs - info.waitMs) + 999) / 1000
+            return "開始待ち: 端末を置いて、画面に触れないでください (残り \(remaining) 秒)"
         }
-        return info.warmup ? "ウォームアップ" : "本計測"
+        if info.waitMs >= 0 {
+            return info.phase == "peak"
+                ? "回復待ち \(info.waitMs / 1000) 秒 (最大 \(max(0, info.waitLimitMs) / 1000) 秒)"
+                : "事前負荷 \(info.waitMs / 1000) 秒"
+        }
+        return "計測中"
     }
 
     var body: some View {
@@ -62,7 +69,9 @@ private struct ProgressSection: View {
             ProgressView(value: info.fraction)
             Text("\(Int(info.fraction * 100))%")
             Text(phaseLabel(info.phase)).font(.subheadline.bold())
-            if !info.testName.isEmpty {
+            if info.phase == "start_wait" {
+                Text(status)
+            } else if !info.testName.isEmpty {
                 let index = info.testIndex < info.testCount ? "(\(info.testIndex + 1)/\(info.testCount)) " : ""
                 let retry = info.attempt > 1 ? " (測り直し \(info.attempt) 回目)" : ""
                 Text("\(index)\(info.testName)\(retry)  [\(status)]")
@@ -176,8 +185,8 @@ private struct TestCard: View {
     @State private var expanded = false
 
     private var detailLine: String {
-        var s = String(format: "median %.1f ms / threads %ld / %.2f GHz / ±%.1f%%", locale: posix,
-                       Double(test.medianNs) / 1e6, test.threads, test.ghz ?? 0, (test.spread ?? 0) * 100)
+        var s = String(format: "median %.3f ms/unit / threads %ld / %.2f GHz / ±%.1f%%", locale: posix,
+                       Double(test.medianNsPerUnit) / 1e6, test.threads, test.ghz ?? 0, (test.spread ?? 0) * 100)
         if let a = test.attempts, a > 1 { s += " / \(a) tries" }
         if let w = test.waitMs, w >= 0 { s += " / wait \(w / 1000)s" + (test.recovered == false ? " (not recovered)" : "") }
         if !test.valid { s += " / INVALID" }
@@ -198,10 +207,9 @@ private struct TestCard: View {
                     .foregroundStyle(.red).font(.caption)
             }
             if let e = test.error { Text(e).foregroundStyle(.red).font(.caption) }
-            if let runs = test.runDetails, !runs.isEmpty {
-                DisclosureGroup("各回の内訳", isExpanded: $expanded) {
-                    Text(runs.enumerated().map { formatRun($0.offset, $0.element, multi: test.threads > 1) }
-                        .joined(separator: "\n"))
+            if let windows = test.windows, !windows.isEmpty {
+                DisclosureGroup("窓ごとの内訳", isExpanded: $expanded) {
+                    Text(formatWindows(windows, multi: test.threads > 1).joined(separator: "\n"))
                         .font(.system(size: 11, design: .monospaced))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -257,20 +265,19 @@ private struct RawJsonView: View {
     }
 }
 
-/// 例: "#3   109.4ms 4.31→4.32GHz [27.1 27.4 27.5 27.4]" (iOS では CPU 番号は取得できない)
-private func formatRun(_ index: Int, _ r: BenchmarkResult.RunDetail, multi: Bool) -> String {
-    let label = r.warmup ? "W " : "#\(index)"
-    let ghz = r.ghzAfter > 0
-        ? String(format: "%.2f→%.2fGHz", locale: posix, r.ghzBefore, r.ghzAfter) : ""
-    let tail: String
-    if multi {
-        let units = r.workers.map(\.units)
-        tail = units.isEmpty ? "" : "units \(units.min()!)-\(units.max()!)"
-    } else {
-        tail = "[" + (r.unitNs ?? []).map { String(format: "%.1f", locale: posix, Double($0) / 1e6) }
-            .joined(separator: " ") + "]"
+/// 例: "#1  150 units 1.333 ms/unit" (iOS では CPU 番号は取得できない。マルチは "w 48-150" を足す。
+/// w = ワーカーごとの単位数の最小と最大)
+private func formatWindows(_ windows: [BenchmarkResult.Window], multi: Bool) -> [String] {
+    var measured = 0
+    return windows.map { w in
+        if !w.warmup { measured += 1 }
+        let label = w.warmup ? "W " : "#\(measured)"
+        var line = pad(label, 3, right: true) + " \(w.units) units "
+            + String(format: "%.3f ms/unit", locale: posix, Double(w.nsPerUnit) / 1e6)
+        let units = w.workers.map(\.units)
+        if multi, let lo = units.min(), let hi = units.max() { line += " w \(lo)-\(hi)" }
+        return line
     }
-    return pad(label, 3, right: true) + " " + String(format: "%7.1fms ", locale: posix, Double(r.ns) / 1e6) + ghz + " " + tail
 }
 
 /// 等幅表示用に空白で幅を揃える (Foundation の %@ は幅指定が効かないため)
@@ -301,7 +308,8 @@ private struct ScoreColumn: View {
 
 private func phaseLabel(_ phase: String) -> String {
     switch phase {
-    case "prepare": return "準備 (基準クロックの測定)"
+    case "prepare": return "準備 (クロックの測定)"
+    case "start_wait": return "開始待ち"
     case "peak": return "ピーク (各テスト前に端末の回復を待って計測)"
     case "sustained": return "持続 (全コアに負荷をかけた後、休まず計測)"
     case "diagnostics": return "診断 (スコア対象外)"

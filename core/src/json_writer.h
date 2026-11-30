@@ -16,6 +16,8 @@ class JsonWriter {
   explicit JsonWriter(bool pretty) : pretty_(pretty) {}
 
   void begin_object() { open('{'); }
+  // 小さいオブジェクトを 1 行で出す (pretty 時のサイズ削減。窓ごとのワーカーの記録など)
+  void begin_inline_object() { open('{', /*inline_items=*/true); }
   void end_object() { close('}'); }
   void begin_array() { open('['); }
   // 数値などスカラーだけの配列を 1 行で出す (pretty 時のサイズ削減)

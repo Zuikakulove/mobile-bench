@@ -13,31 +13,28 @@
 
 namespace mb {
 
+// ワーカー 1 本の、計測区間 (6 つの窓) の前後のクロックと、負荷中のクロック
 struct WorkerTelemetry {
   int worker = 0;
-  int units = 0;               // この回に処理した作業単位数
-  std::int64_t busy_ns = 0;    // 作業単位の処理に使った時間の合計
-  std::vector<int> cpus;       // 作業単位の開始時に観測した CPU 番号 (昇順・重複なし)。取得不可なら空
+  std::int64_t units = 0;      // 本計測の窓で完了した単位数の合計 (診断の行列サイズ掃引の表示用)
   double ghz_before = 0.0;     // 計測直前の実効クロック推定値 [GHz] (0 = 未計測)
   double ghz_after = 0.0;      // 計測直後の実効クロック推定値 [GHz]
   double ghz_load_avg = 0.0;   // 負荷中 (作業単位の合間) の実効クロック平均 [GHz]。診断時のみ、0 = 未計測
   double ghz_load_max = 0.0;
 };
 
-struct RunTelemetry {
-  std::vector<std::int64_t> unit_ns;  // シングルスレッド: 作業単位ごとの時間
-  std::vector<int> unit_cpus;         // シングルスレッド: 作業単位の開始時の CPU 番号 (-1 = 不明)
-  std::vector<WorkerTelemetry> workers;
+// ワーカー 1 本の、窓 1 つぶんの記録 (window_recorder.h の WorkerWindow と同じ内容)
+struct WindowWorkerTelemetry {
+  std::int64_t units = 0;        // この窓で完了した単位数
+  std::int64_t ns = 0;           // この窓の実時間 (前の区切りから、この区切りまで)
+  std::vector<int> cpus;         // 単位の開始時に見た CPU 番号 (昇順・重複なし)。取得不可なら空
+  std::int64_t unit_ns_min = 0;  // この窓でいちばん短かった 1 単位 (単位がなければ 0)
+  std::int64_t unit_ns_max = 0;  // この窓でいちばん長かった 1 単位 (単位がなければ 0)
 };
 
-struct RunDetail {
-  bool warmup = false;
-  std::int64_t ns = 0;
-  std::int64_t t_start_ms = 0;               // スイート開始からの経過時間
-  std::vector<std::int64_t> cpu_khz_before;  // 計測直前の各コア周波数 (OS 報告値, -1 = 読めない)
-  std::vector<std::int64_t> cpu_khz_after;   // 計測直後の各コア周波数
-  std::vector<std::int64_t> cpu_cap_khz;     // 計測直前の各コアの周波数上限 (scaling_max_freq)
-  RunTelemetry telemetry;
+struct RunTelemetry {
+  std::vector<WorkerTelemetry> workers;
+  std::vector<std::vector<WindowWorkerTelemetry>> windows;  // [窓][ワーカー] (ウォームアップの窓から)
 };
 
 struct CacheInfo {
@@ -63,21 +60,17 @@ struct CpuTopology {
   std::vector<PerfLevel> perf_levels;
 };
 
+// 行列サイズの掃引 (診断)。行列積の片 (MatmulPieceKernel(n)) を、固定時間方式の窓 (200 ms。ウォームアップ 1 +
+// 本計測 3) で測る。GFLOPS = 2 × 64 × 64 × n × (本計測の窓の単位/秒の中央値) ÷ 10^9
 struct MatmulSweepPoint {
   int n = 0;
   int threads = 0;
-  int st_units = 0;
-  int mt_units = 0;
   std::int64_t st_working_set_bytes = 0;  // A + B + C
   std::int64_t mt_working_set_bytes = 0;  // A + B (共有) + C x threads
-  std::vector<std::int64_t> st_runs_ns;
-  std::vector<std::int64_t> mt_runs_ns;
-  std::int64_t st_median_ns = 0;
-  std::int64_t mt_median_ns = 0;
   double st_gflops = 0.0;
   double mt_gflops = 0.0;
   bool valid = false;
-  std::vector<WorkerTelemetry> mt_workers;  // MT の最後の回のワーカー内訳
+  std::vector<WorkerTelemetry> mt_workers;  // MT のワーカー内訳 (units は本計測の窓の合計)
   double st_ghz_load = 0.0;   // 負荷中の実効クロック (ST)
   double mt_ghz_load = 0.0;   // 負荷中の実効クロック (MT、ワーカー平均)
   std::vector<int> st_cpus;   // ST が動いた CPU
@@ -86,11 +79,14 @@ struct MatmulSweepPoint {
 // コアの種類ごとの性能 (診断)。Android / Linux ではスレッドをそのクラスタのコアに固定して測る。
 // 1 クロックあたりの性能 (Mcycles/unit, flops/cycle) で比べると、クロック状態の違いに左右されない。
 struct ClusterMeasure {
-  std::string kernel;          // "sieve" (上限 4000 万) / "sieve1m" (上限 100 万) / "matmul128" / "matmul576"
+  // "sieve" (上限 4000 万) / "sieve1m" (上限 100 万。スコア対象の単位) / "matmul128" (n=128 の 1 回) /
+  // "matmul576p" (n=576 の 1 片。スコア対象の単位)
+  std::string kernel;
   int threads = 0;
   bool pinned = false;         // コアに固定できたか
   int units_per_thread = 0;
   double ms_per_unit = 0.0;    // スレッド平均
+  double max_ms_per_unit = 0.0;  // いちばん長かった 1 単位 (全スレッド。matmul576p では片の最大時間。§1.8 (1))
   double ghz_load = 0.0;       // 負荷中の実効クロック (スレッド平均)
   double mcycles_per_unit = 0.0;  // ms_per_unit x ghz_load (= 1 単位あたりの百万サイクル)
   double gflops = 0.0;         // matmul のみ: 全スレッド合計

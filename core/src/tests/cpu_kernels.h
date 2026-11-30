@@ -1,11 +1,8 @@
-// CPU テストのカーネル。
+// CPU テストのカーネルの関数。固定時間方式の単位 (TimedKernel) は timed_kernels.h にある。
 #pragma once
 
 #include <cstdint>
-#include <memory>
 #include <vector>
-
-#include "unit_based_test.h"
 
 namespace mb::detail {
 
@@ -30,21 +27,6 @@ std::uint64_t count_primes_segmented(std::uint32_t limit, std::uint32_t segment_
 // 検証用の素朴な篩
 std::uint64_t count_primes_simple(std::uint32_t limit);
 
-class SieveKernel final : public UnitKernel {
- public:
-  explicit SieveKernel(std::uint32_t limit = kSieveLimit, std::uint64_t expected = kSievePrimeCount)
-      : limit_(limit), expected_(expected) {}
-  void prepare(int workers) override;
-  std::uint64_t run_unit(int worker) override;
-  std::uint64_t unit_checksum() const override { return expected_; }
-  void release() override { scratch_.clear(); }
-
- private:
-  std::uint32_t limit_;
-  std::uint64_t expected_;
-  std::vector<SieveScratch> scratch_;
-};
-
 // ---- 浮動小数点: 行列積 (double, ブロック化) -----------------------------------
 //
 // 行列要素は小さな整数値を double で表したもの。積和が全て 2^53 未満の整数に
@@ -54,6 +36,12 @@ class SieveKernel final : public UnitKernel {
 inline constexpr int kMatmulSize = 576;  // N x N (ブロックサイズの倍数)
 inline constexpr int kMatmulBlock = 64;
 
+// 照合の重み付き総和 sum_ij w_i * C_ij * v_j の重み (w_i = row_weight(i)、v_j = col_weight(j))。
+// matmul_checksum、matmul_expected_checksum (cpu_matmul.cpp) と matmul_checksum_rows (timed_kernels.cpp) が使う。
+// 定義はここの 1 か所だけにする (0.3.0。docs/PHASE1_PLAN.md P7 の PR-D)
+inline int row_weight(int i) { return (i % 7) + 1; }
+inline int col_weight(int j) { return (j % 5) + 1; }
+
 // C = A * B (C は事前にゼロであること)
 void matmul_blocked(const double* a, const double* b, double* c, int n, int block);
 // 重み付き総和 sum_ij w_i * C_ij * v_j を整数として返す
@@ -61,20 +49,5 @@ std::uint64_t matmul_checksum(const double* c, int n);
 // A, B の内容から重み付き総和の正解を O(n^2) で求める
 std::uint64_t matmul_expected_checksum(const double* a, const double* b, int n);
 void matmul_fill_inputs(double* a, double* b, int n);
-
-class MatmulKernel final : public UnitKernel {
- public:
-  explicit MatmulKernel(int n = kMatmulSize) : n_(n) {}
-  void prepare(int workers) override;
-  std::uint64_t run_unit(int worker) override;
-  std::uint64_t unit_checksum() const override { return expected_; }
-  void release() override;
-
- private:
-  int n_;
-  std::uint64_t expected_ = 0;
-  std::vector<double> a_, b_;           // 全ワーカーで共有 (読み取り専用)
-  std::vector<std::vector<double>> c_;  // ワーカーごとの出力
-};
 
 }  // namespace mb::detail

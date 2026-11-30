@@ -2,6 +2,7 @@
 
 #include "mini_test.h"
 #include "tests/cpu_kernels.h"
+#include "tests/timed_kernels.h"
 
 using namespace mb::detail;
 
@@ -56,10 +57,14 @@ TEST(matmul_checksum_detects_errors) {
   EXPECT_TRUE(matmul_checksum(c.data(), n) != matmul_expected_checksum(a.data(), b.data(), n));
 }
 
-TEST(matmul_kernel_full_size) {
-  MatmulKernel k;
+TEST(matmul_whole_kernel_full_size) {
+  // 診断モードの matmul128 が使う、0.2.x の MatmulKernel と同じ処理 (n=576 でも照合が通ること)
+  MatmulWholeKernel k(kMatmulSize);
   k.prepare(1);
-  EXPECT_EQ(k.run_unit(0), k.unit_checksum());
-  EXPECT_EQ(k.run_unit(0), k.unit_checksum());  // 2 回目も同じ (C の初期化漏れがない)
+  k.begin(0);
+  k.run_unit(0);
+  k.run_unit(0);  // 2 回目も同じ (C の初期化漏れがない)
+  EXPECT_TRUE(k.checksum_ok(0));
+  EXPECT_EQ(k.observed_checksum(0), k.expected_checksum());
   k.release();
 }

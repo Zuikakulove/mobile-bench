@@ -9,9 +9,9 @@ final class BenchmarkViewModel: ObservableObject {
         var testName: String = ""
         var testIndex: Int = 0
         var testCount: Int = 0
-        var warmup: Bool = true
         var phase: String = ""
         var waitMs: Int = -1
+        var waitLimitMs: Int = -1
         var attempt: Int = 1
     }
 
@@ -58,18 +58,19 @@ final class BenchmarkViewModel: ObservableObject {
         UIApplication.shared.isIdleTimerDisabled = true
 
         // 計測は UI (メイン) スレッドをブロックしないよう専用スレッドで実行する。
-        // QoS は core のワーカースレッドと同じ userInitiated。
+        // 計測スレッドの QoS は core が設定する (Runner::run の入口で USER_INITIATED。docs/PHASE1_PLAN.md P3.12)。
+        // ここでは設定しない (設定の場所を core の 1 か所にするため)。
         // (ViewModel はアプリと同じ寿命なので self は強参照でよい)
         let thread = Thread {
-            let json = bridge.run { step, total, testIndex, testCount, testName, warmup, phase, waitMs, attempt in
+            let json = bridge.run { step, total, testIndex, testCount, testName, phase, waitMs, waitLimitMs, attempt in
                 let info = RunningInfo(
                     fraction: total > 0 ? min(1, Double(step) / Double(total)) : 0,
                     testName: testName,
                     testIndex: testIndex,
                     testCount: testCount,
-                    warmup: warmup,
                     phase: phase,
                     waitMs: waitMs,
+                    waitLimitMs: waitLimitMs,
                     attempt: attempt
                 )
                 Task { @MainActor in
@@ -81,7 +82,6 @@ final class BenchmarkViewModel: ObservableObject {
                 self.finish(json)
             }
         }
-        thread.qualityOfService = .userInitiated
         thread.name = "MobileBench.runner"
         thread.start()
     }

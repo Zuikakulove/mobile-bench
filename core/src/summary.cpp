@@ -26,7 +26,6 @@ namespace mb {
 namespace {
 
 std::string fixed(double v, int decimals) { return detail::JsonWriter::format_fixed(v, decimals); }
-std::string ms(std::int64_t ns) { return fixed(static_cast<double>(ns) / 1e6, 1); }
 
 // 連続する同じ値をまとめる: [2918400 x6, 4320000 x2] (kHz) -> "2918x6 4320x2" (MHz)
 template <class T, class F>
@@ -100,14 +99,23 @@ std::string get(const std::map<std::string, std::string>& m, const char* key) {
   return it == m.end() ? "?" : it->second;
 }
 
-std::string run_line(size_t index, int warmup_count, const RunDetail& d, const std::vector<std::int64_t>& max_khz) {
-  const auto& ws = d.telemetry.workers;
-  std::string label = d.warmup ? "W " : "#" + std::to_string(static_cast<int>(index) - warmup_count + 1);
-  std::vector<int> cpus;
+// 回復待ちの記録: " wait 2000ms" + 印 + " chk 2.35 2.12" (待っていなければ空)
+std::string wait_text(int wait_ms, bool recovered, bool budget_exhausted, const std::vector<double>& check_ghz) {
+  if (wait_ms < 0) return "";
+  std::string s = " wait " + std::to_string(wait_ms) + "ms" + (recovered ? "" : "(NOT recovered)") +
+                  (budget_exhausted ? "(budget)" : "");
+  if (!check_ghz.empty()) {
+    s += " chk";
+    for (double g : check_ghz) s += " " + fixed(g, 2);
+  }
+  return s;
+}
+
+// 6 つの窓の前後のクロックの推定 (全ワーカー)、計測の後の周波数、上限 (最大周波数と違うときだけ)
+std::string ghz_line(const TestResult& t, const std::vector<std::int64_t>& max_khz) {
   double before = 0, after = 0, after_min = 0, after_max = 0;
   int n = 0;
-  for (const auto& w : ws) {
-    cpus.insert(cpus.end(), w.cpus.begin(), w.cpus.end());
+  for (const auto& w : t.workers) {
     if (w.ghz_after > 0) {
       before += w.ghz_before;
       after += w.ghz_after;
@@ -116,28 +124,46 @@ std::string run_line(size_t index, int warmup_count, const RunDetail& d, const s
       ++n;
     }
   }
-  std::string line = "  " + label + " " + ms(d.ns) + "ms cpu" + cpu_ranges(cpus);
+  std::string line = "  ghz";
   if (n > 0) {
-    line += " ghz " + fixed(before / n, 2) + ">" + fixed(after / n, 2);
-    if (ws.size() > 1) line += "(" + fixed(after_min, 2) + "-" + fixed(after_max, 2) + ")";
+    line += " " + fixed(before / n, 2) + ">" + fixed(after / n, 2);
+    if (t.workers.size() > 1) line += "(" + fixed(after_min, 2) + "-" + fixed(after_max, 2) + ")";
+  } else {
+    line += " -";
   }
-  line += " cur " + mhz_groups(d.cpu_khz_after);
-  // 周波数の上限は、最大周波数と違うときだけ出す (読めない端末では出さない)
-  if (!d.cpu_cap_khz.empty() && d.cpu_cap_khz != max_khz) line += " cap " + mhz_groups(d.cpu_cap_khz);
-  if (!d.telemetry.unit_ns.empty()) {
-    line += " u";
-    for (auto ns : d.telemetry.unit_ns) line += " " + ms(ns);
-  } else if (ws.size() > 1) {
-    int umin = ws[0].units, umax = ws[0].units;
-    std::int64_t bmin = ws[0].busy_ns, bmax = ws[0].busy_ns;
-    for (const auto& w : ws) {
-      umin = std::min(umin, w.units);
-      umax = std::max(umax, w.units);
-      bmin = std::min(bmin, w.busy_ns);
-      bmax = std::max(bmax, w.busy_ns);
-    }
-    line += " units " + std::to_string(umin) + "-" + std::to_string(umax) + " busy " + ms(bmin) + "-" + ms(bmax) + "ms";
+  line += " cur " + mhz_groups(t.cpu_khz_after);
+  if (!t.cpu_cap_khz.empty() && t.cpu_cap_khz != max_khz) line += " cap " + mhz_groups(t.cpu_cap_khz);
+  return line;
+}
+
+// 窓 1 つの行: "  #1 150u 1333211ns cpu7 umax 1.36" (マルチは cpu の後に "w 48-150")
+std::string window_line(const WindowRecord& w, int measured_index, bool multi) {
+  std::vector<int> cpus;
+  std::int64_t umax = 0;
+  std::int64_t wmin = 0, wmax = 0;
+  for (size_t i = 0; i < w.workers.size(); ++i) {
+    const auto& x = w.workers[i];
+    cpus.insert(cpus.end(), x.cpus.begin(), x.cpus.end());
+    umax = std::max(umax, x.unit_ns_max);
+    wmin = i == 0 ? x.units : std::min(wmin, x.units);
+    wmax = i == 0 ? x.units : std::max(wmax, x.units);
   }
+  const std::string label = w.warmup ? "W " : "#" + std::to_string(measured_index);
+  std::string line = "  " + label + " " + std::to_string(w.units) + "u " + std::to_string(w.ns_per_unit) + "ns cpu" +
+                     cpu_ranges(cpus);
+  if (multi) line += " w " + std::to_string(wmin) + "-" + std::to_string(wmax);
+  line += " umax " + fixed(static_cast<double>(umax) / 1e6, 2);
+  return line;
+}
+
+// 採用しなかった回: "  rej 1 wait 8000ms(NOT recovered) chk 2.11 2.10 spread 7.9% npu 241000 ... touches 1"
+std::string rejected_line(const AttemptRecord& a) {
+  std::string line = "  rej " + std::to_string(a.attempt) +
+                     wait_text(a.wait_ms, a.recovered, a.recheck_budget_exhausted, a.check_ghz) + " spread " +
+                     fixed(a.spread * 100.0, 1) + "% npu";
+  for (auto v : a.ns_per_unit) line += " " + std::to_string(v);
+  if (a.touches > 0) line += " touches " + std::to_string(a.touches);
+  if (!a.valid) line += " INVALID";
   return line;
 }
 
@@ -200,7 +226,10 @@ std::vector<SummaryBlock> summary_blocks(const SuiteResult& r) {
                 (r.valid ? "yes" : "no") + (r.cancelled ? " CANCELLED" : "") +
                 (r.interrupted ? " INTERRUPTED(" + r.interruption + ")" : "") +
                 " cores=" + std::to_string(r.logical_cores) + " diag=" + (r.diagnostics_enabled ? "yes" : "no"));
-    b.push_back("baseline " + fixed(r.baseline_ghz, 2) + "GHz(all-core) precondition " +
+    // 開始のタッチ直後のクロック -> 開始待ち -> 基準クロック (docs/DESIGN.md §5.5)、確かめ直しの合計、事前負荷
+    b.push_back("clock touch " + fixed(r.start_touch_ghz, 2) + "GHz -> wait " + std::to_string(r.start_wait_ms) +
+                "ms -> baseline " + fixed(r.baseline_ghz, 2) + "GHz(all-core) | recheck used " +
+                std::to_string(r.recheck.used_ms) + "/" + std::to_string(r.recheck.budget_ms) + "ms | precondition " +
                 std::to_string(r.precondition.ms) + "ms -> " + fixed(r.precondition.ghz, 2) + "GHz" +
                 (r.precondition.settled ? " settled" : " not-settled"));
     // 計測中の画面へのタッチ (v0.2.2)。時刻 (スイートの開始からの ms) は先頭の 10 個まで
@@ -214,8 +243,7 @@ std::vector<SummaryBlock> summary_blocks(const SuiteResult& r) {
     }
     b.push_back("topology max_mhz " + mhz_groups(r.topology.max_khz) + " capacity " +
                 groups(r.topology.capacity, [](int v) { return std::to_string(v); }));
-    b.push_back("columns: run time cpu ghz(before>after) cur(after,MHz) [cap(MHz), only if != max_mhz] | "
-                "ST: unit ms | MT: units/worker busy");
+    b.push_back("columns: window units ns/unit cpu | MT: w = units per worker (min-max) | umax = longest unit (ms)");
     if (!base.empty()) {
       b.push_back("cond(base) " + conditions(base));
       b.push_back("cond: only keys that differ from cond(base) ('=' same as base)");
@@ -223,25 +251,24 @@ std::vector<SummaryBlock> summary_blocks(const SuiteResult& r) {
     blocks.push_back(std::move(b));
   }
 
-  // ---- テスト (1 本ずつ)
+  // ---- テスト (1 本ずつ)。基準値の計算に要る値 (npu、ref、窓ごとの単位数と ns/unit) は、丸めずに整数で出す (D2)
   for (const auto& t : r.tests) {
     SummaryBlock b;
-    std::string wait;
-    if (t.wait_ms >= 0) {
-      wait = " wait " + std::to_string(t.wait_ms) + "ms" + (t.recovered ? "" : "(NOT recovered)") + " rec " +
-             fixed(t.recovery_ghz, 2) + "G";
-    }
-    b.push_back("[" + t.phase + " " + t.id + "] median " + ms(t.median_ns) + "ms score " + fixed(t.score, 1) +
-                " threads " + std::to_string(t.threads) + " @" + fixed(t.ghz, 2) + "G spread " +
-                fixed(t.spread * 100.0, 1) + "%" + (t.stable ? "" : " UNSTABLE") + " attempts " +
-                std::to_string(t.attempts) + wait + (t.touches > 0 ? " touches " + std::to_string(t.touches) : "") +
-                (t.valid ? "" : " INVALID") +
+    b.push_back("[" + t.phase + " " + t.id + "] npu " + std::to_string(t.median_ns_per_unit) + " ref " +
+                std::to_string(t.reference_ns_per_unit) + " score " + fixed(t.score, 1) + " threads " +
+                std::to_string(t.threads) + " win " + std::to_string(t.window_ms) + "ms @" + fixed(t.ghz, 2) +
+                "G spread " + fixed(t.spread * 100.0, 1) + "%" + (t.stable ? "" : " UNSTABLE") + " attempts " +
+                std::to_string(t.attempts) + wait_text(t.wait_ms, t.recovered, t.recheck_budget_exhausted, t.check_ghz) +
+                (t.touches > 0 ? " touches " + std::to_string(t.touches) : "") + (t.valid ? "" : " INVALID") +
                 (t.error.empty() ? "" : " error=" + t.error));
     const std::string before = conditions_diff(t.conditions_before, base);
     const std::string after = conditions_diff(t.conditions_after, base);
     if (before != "=" || after != "=") b.push_back("  cond " + before + " -> " + after);
-    for (size_t i = 0; i < t.run_details.size(); ++i) {
-      b.push_back(run_line(i, r.warmup_runs, t.run_details[i], r.topology.max_khz));
+    b.push_back(ghz_line(t, r.topology.max_khz));
+    int measured = 0;
+    for (const auto& w : t.windows) b.push_back(window_line(w, w.warmup ? 0 : ++measured, t.threads > 1));
+    for (const auto& a : t.attempt_log) {
+      if (!a.adopted) b.push_back(rejected_line(a));
     }
     blocks.push_back(std::move(b));
   }
@@ -322,16 +349,16 @@ std::vector<SummaryBlock> summary_blocks(const SuiteResult& r) {
     const auto& c = d.clusters[ci];
     SummaryBlock b;
     if (ci == 0) {
-      b.push_back("  cluster: kernel threads ms/unit @GHz(load) = Mcycles/unit | matmul: GF, flops/cycle/thread "
-                  "(sieve: limit 40M, sieve1m: limit 1M, matmulN: n=N)");
+      b.push_back("  cluster: kernel threads ms/unit max(longest unit) @GHz(load) = Mcycles/unit | matmul: GF, "
+                  "flops/cycle/thread (sieve: limit 40M, sieve1m: limit 1M, matmul128: n=128, matmul576p: 1/81 of n=576)");
     }
     b.push_back("  cpu" + cpu_ranges(c.cpus) + " max" +
                 (c.max_khz > 0 ? std::to_string(c.max_khz / 1000) : std::string("?")) + " cap" +
                 (c.capacity > 0 ? std::to_string(c.capacity) : std::string("?")) + ":");
     for (const auto& m : c.measures) {
       std::string l = "    " + m.kernel + " " + std::to_string(m.threads) + "T" + (m.pinned ? "" : "(unpinned)") + " " +
-                      fixed(m.ms_per_unit, 2) + "ms @" + fixed(m.ghz_load, 2) + "G = " + fixed(m.mcycles_per_unit, 1) +
-                      "Mc";
+                      fixed(m.ms_per_unit, 2) + "ms max " + fixed(m.max_ms_per_unit, 2) + "ms @" + fixed(m.ghz_load, 2) +
+                      "G = " + fixed(m.mcycles_per_unit, 1) + "Mc";
       if (m.gflops > 0) l += " | " + fixed(m.gflops, 2) + "GF " + fixed(m.flops_per_cycle, 2) + "f/c";
       l += " cpu" + cpu_ranges(m.cpus);
       if (!m.error.empty()) l += " error=" + m.error;

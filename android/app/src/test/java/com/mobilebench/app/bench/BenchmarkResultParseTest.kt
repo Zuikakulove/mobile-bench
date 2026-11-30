@@ -30,7 +30,7 @@ class BenchmarkResultParseTest {
 
         // schema 7 で足したキー。パーサは省略時の値で読むので、キーがあること自体も確かめる
         val root = JSONObject(json)
-        assertEquals("schema_version", 7, root.getInt("schema_version"))
+        assertEquals("schema_version", 8, root.getInt("schema_version"))
         for (key in listOf("interrupted", "interruption", "input")) {
             assertTrue("$key is missing", root.has(key))
         }
@@ -38,5 +38,24 @@ class BenchmarkResultParseTest {
         assertEquals("interruption", "", result.interruption)
         assertEquals("interrupted", root.getBoolean("interrupted"), result.interrupted)
         assertEquals("interruption", root.getString("interruption"), result.interruption)
+
+        // schema 8 (固定時間方式): 窓ごとの値と、1 単位あたりの時間
+        val t = result.tests.first()
+        val tj = root.getJSONArray("tests").getJSONObject(0)
+        assertTrue("median_ns_per_unit", t.medianNsPerUnit > 0)
+        assertEquals("median_ns_per_unit", tj.getLong("median_ns_per_unit"), t.medianNsPerUnit)
+        assertEquals("reference_ns_per_unit", tj.getLong("reference_ns_per_unit"), t.referenceNsPerUnit)
+        assertEquals("window_ms", 200, t.windowMs)
+        assertEquals("windows (warmup 1 + measured 5)", 6, t.windows.size)
+        assertTrue("first window is the warmup", t.windows.first().warmup)
+        assertTrue("measured windows have units", t.windows.drop(1).all { it.units > 0 && it.nsPerUnit > 0 })
+        // ピーク段階は回復待ちの確認を 1 回以上する
+        if (t.phase == "peak") assertTrue("check_ghz is empty", t.checkGhz.isNotEmpty())
+        for (key in listOf("check_ghz", "recheck_budget_exhausted", "attempt_log", "checksum_ok")) {
+            assertTrue("tests[0].$key is missing", tj.has(key))
+        }
+        for (key in listOf("median_ns", "runs_ns", "run_details", "reference_ns")) {
+            assertFalse("tests[0].$key should be gone in schema 8", tj.has(key))
+        }
     }
 }

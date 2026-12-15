@@ -1,0 +1,81 @@
+MobileBench v0.3.0 | app 0.3.0 build 40 (3268732) | run 2026-12-15T14:25:40Z | part 1/1
+device: HONOR AAK-AN00 soc=SM8750 android 17 build=AAK-AN00 11.0.0.117(SP3C00E117R102P2) | arm64 clang 18.0.3 -O2 -ffp-contract=on
+os build_id=HONORAAK-AN00 incremental=11DLDLD117SP3C00E117 security_patch=2026-10-01 fingerprint=HONOR/AAK-AN00/HNAAK:17/HONORAAK-AN00/11DLDLD117SP3C00E117:user/release-keys
+scores peak 1336.9 sustained 1336.6 retention 100.0% valid=yes cores=8 diag=no
+clock touch 3.25GHz -> wait 10000ms -> baseline 2.35GHz(all-core) | recheck used 0/30000ms | precondition 3000ms -> 2.29GHz settled
+input touches 0
+topology max_mhz 3532x6 4320x2 capacity 792x6 1024x2
+columns: window units ns/unit cpu | MT: w = units per worker (min-max) | umax = longest unit (ms)
+cond(base) battery_level=77 battery_temp_c=24.0 charging=false power_save=false thermal_headroom_10s=0.36 thermal_status=NONE
+cond: only keys that differ from cond(base) ('=' same as base)
+[peak cpu.single.sieve] npu 1026954 ref 840000 score 818.0 threads 1 win 200ms @2.40G spread 0.3% attempts 1 wait 2000ms chk 2.29
+  ghz 2.40>2.40 cur 2400x6 1017x2 cap 2400x6 1958x2
+  W  195u 1027530ns cpu2 umax 1.08
+  #1 195u 1026354ns cpu2 umax 1.06
+  #2 194u 1029022ns cpu2 umax 1.44
+  #3 195u 1026776ns cpu2 umax 1.07
+  #4 195u 1026954ns cpu2 umax 1.07
+  #5 195u 1027153ns cpu2 umax 1.06
+[peak cpu.single.matmul] npu 890003 ref 970000 score 1089.9 threads 1 win 200ms @2.40G spread 0.5% attempts 1 wait 2000ms chk 2.29
+  ghz 2.40>2.40 cur 2400x6 1017x2 cap 2400x6 1958x2
+  W  223u 899317ns cpu1 umax 1.31
+  #1 224u 893355ns cpu1 umax 0.99
+  #2 224u 890287ns cpu1 umax 0.95
+  #3 225u 890003ns cpu1 umax 0.94
+  #4 225u 889108ns cpu1 umax 0.95
+  #5 225u 888978ns cpu1 umax 0.94
+[peak cpu.multi.sieve] npu 140373 ref 210000 score 1496.0 threads 8 win 200ms @2.29G spread 1.1% attempts 1 wait 2000ms chk 2.29
+  cond thermal_headroom_10s=0.35 -> thermal_headroom_10s=0.35
+  ghz 2.29>2.29(1.96-2.40) cur 2400x6 1958x2 cap 2400x6 1958x2
+  W  1406u 142563ns cpu0-7 w 162-185 umax 10.17
+  #1 1416u 141237ns cpu0-7 w 162-188 umax 2.59
+  #2 1418u 141111ns cpu0-7 w 165-185 umax 4.69
+  #3 1425u 140373ns cpu0-7 w 166-187 umax 2.05
+  #4 1431u 139689ns cpu0-7 w 165-185 umax 1.79
+  #5 1428u 140181ns cpu0-7 w 167-187 umax 1.63
+[peak cpu.multi.matmul] npu 100196 ref 240000 score 2395.3 threads 8 win 200ms @2.09G spread 2.8% attempts 1 wait 2000ms chk 2.29
+  cond = -> battery_temp_c=23.0
+  ghz 1.88>2.29(1.95-2.40) cur 2400x6 1017x2 cap 2400x6 1958x2
+  W  1918u 104434ns cpu0-7 w 225-252 umax 10.00
+  #1 1997u 100196ns cpu0-7 w 243-261 umax 4.11
+  #2 1943u 102858ns cpu0-7 w 222-255 umax 6.84
+  #3 1999u 100035ns cpu0-7 w 244-256 umax 1.47
+  #4 1998u 100208ns cpu0-7 w 243-257 umax 1.43
+  #5 1996u 100069ns cpu0-7 w 241-257 umax 2.44
+[sustained cpu.single.sieve] npu 1035475 ref 840000 score 811.2 threads 1 win 200ms @2.40G spread 0.1% attempts 1
+  cond battery_temp_c=23.0 -> battery_temp_c=23.0
+  ghz 2.40>2.40 cur 2400x6 1017x2 cap 2400x6 1958x2
+  W  194u 1035863ns cpu1 umax 1.15
+  #1 193u 1036313ns cpu1 umax 1.47
+  #2 193u 1035475ns cpu1 umax 1.08
+  #3 193u 1035911ns cpu1 umax 1.11
+  #4 193u 1034851ns cpu1 umax 1.10
+  #5 193u 1035118ns cpu1 umax 1.08
+[sustained cpu.single.matmul] npu 889627 ref 970000 score 1090.3 threads 1 win 200ms @2.40G spread 0.6% attempts 1
+  cond battery_temp_c=23.0 -> battery_temp_c=23.0
+  ghz 2.40>2.39 cur 2400x6 1017x2 cap 2400x6 1958x2
+  W  223u 899999ns cpu1 umax 1.35
+  #1 223u 893848ns cpu1 umax 0.99
+  #2 225u 889877ns cpu1 umax 0.95
+  #3 225u 889627ns cpu1 umax 0.94
+  #4 225u 889383ns cpu1 umax 0.94
+  #5 225u 888381ns cpu1 umax 0.94
+[sustained cpu.multi.sieve] npu 139616 ref 210000 score 1504.1 threads 8 win 200ms @2.26G spread 0.5% attempts 1
+  cond battery_temp_c=23.0 -> battery_temp_c=23.0
+  ghz 2.23>2.29(1.96-2.40) cur 2400x6 1958x2 cap 2400x6 1958x2
+  W  1383u 143153ns cpu0-7 w 157-184 umax 5.05
+  #1 1436u 139450ns cpu0-7 w 168-187 umax 1.62
+  #2 1432u 139522ns cpu0-7 w 168-186 umax 1.63
+  #3 1428u 140174ns cpu0-7 w 168-187 umax 2.60
+  #4 1433u 139648ns cpu0-7 w 167-187 umax 1.63
+  #5 1432u 139616ns cpu0-7 w 170-187 umax 1.60
+[sustained cpu.multi.matmul] npu 100055 ref 240000 score 2398.7 threads 8 win 200ms @2.34G spread 1.2% attempts 1
+  cond battery_temp_c=23.0 -> battery_temp_c=23.0 thermal_headroom_10s=0.37
+  ghz 2.40>2.29(1.96-2.40) cur 2400x6 1017x2 cap 2400x6 1958x2
+  W  1946u 101880ns cpu0-7 w 231-257 umax 3.81
+  #1 1976u 101194ns cpu0-7 w 235-256 umax 3.54
+  #2 1999u 100055ns cpu0-7 w 244-257 umax 1.29
+  #3 2000u 99989ns cpu0-7 w 243-258 umax 1.47
+  #4 2000u 100073ns cpu0-7 w 243-259 umax 1.91
+  #5 1999u 100029ns cpu0-7 w 241-257 umax 1.43
+END part 1/1 chars=4673

@@ -1,0 +1,118 @@
+MobileBench v0.3.0 | app 0.3.0 build 40 (3268732) | run 2026-12-09T12:17:26Z | part 1/2
+device: Nothing A063 soc=SM7325 android 15 build=V3.2-260618-1045 | arm64 clang 18.0.3 -O2 -ffp-contract=on
+os build_id=AQ3A.240929.001 incremental=2606181045 security_patch=2026-07-01 fingerprint=Nothing/Spacewar/Spacewar:15/AQ3A.240929.001/2606181045:user/release-keys
+scores peak 1052.6 sustained 1052.7 retention 100.0% valid=yes cores=8 diag=yes
+clock touch 2.16GHz -> wait 10000ms -> baseline 2.04GHz(all-core) | recheck used 0/30000ms | precondition 3500ms -> 2.35GHz settled
+input touches 2 at_ms 7666 7696
+topology max_mhz 1804x4 2400x3 2515 capacity 378x4 957x3 1024
+columns: window units ns/unit cpu | MT: w = units per worker (min-max) | umax = longest unit (ms)
+cond(base) battery_level=88 battery_temp_c=23.0 charging=false power_save=false thermal_headroom_10s=0.24 thermal_status=NONE
+cond: only keys that differ from cond(base) ('=' same as base)
+[peak cpu.single.sieve] npu 1328016 ref 840000 score 632.5 threads 1 win 200ms @2.46G spread 0.1% attempts 1 wait 2000ms chk 2.37
+  ghz 2.40>2.51 cur 691x7 2515
+  W  147u 1366080ns cpu6-7 umax 1.47
+  #1 150u 1329195ns cpu7 umax 1.40
+  #2 151u 1328196ns cpu7 umax 1.38
+  #3 151u 1327570ns cpu7 umax 1.36
+  #4 150u 1328016ns cpu7 umax 1.37
+  #5 151u 1327627ns cpu7 umax 1.38
+[peak cpu.single.matmul] npu 655851 ref 970000 score 1479.0 threads 1 win 200ms @2.46G spread 0.2% attempts 1 wait 2000ms chk 2.20
+  cond battery_level=87 thermal_headroom_10s=0.28 -> battery_level=87 thermal_headroom_10s=0.27
+  ghz 2.40>2.51 cur 691x4 940x3 2515
+  W  301u 665997ns cpu5,7 umax 0.84
+  #1 305u 655851ns cpu7 umax 0.75
+  #2 304u 656493ns cpu7 umax 0.75
+  #3 306u 655254ns cpu7 umax 0.77
+  #4 305u 655820ns cpu7 umax 0.74
+  #5 304u 656752ns cpu7 umax 0.75
+[peak cpu.multi.sieve] npu 236389 ref 210000 score 888.4 threads 8 win 200ms @1.72G spread 0.5% attempts 1 wait 2000ms chk 2.21
+  cond battery_level=87 thermal_headroom_10s=0.26 -> battery_level=87 thermal_headroom_10s=0.26
+  ghz 1.33>2.12(1.80-2.52) cur 691x4 2400x3 2515
+  W  807u 240929ns cpu0-7 w 95-110 umax 8.39
+  #1 847u 236737ns cpu0-7 w 104-109 umax 3.23
+  #2 846u 236111ns cpu0-7 w 104-109 umax 3.25
+  #3 844u 236237ns cpu0-7 w 104-109 umax 3.12
+  #4 848u 236389ns cpu0-7 w 105-109 umax 3.13
+  #5 842u 237267ns cpu0-7 w 102-109 umax 5.54
+[peak cpu.multi.matmul] npu 162488 ref 240000 score 1477.0 threads 8 win 200ms @2.01G spread 0.8% attempts 1 wait 2000ms chk 2.28
+  cond battery_level=87 thermal_headroom_10s=0.26 -> battery_level=87 thermal_headroom_10s=0.26
+  ghz 1.77>2.26(1.80-2.52) cur 691x4 2400x3 2515
+  W  1172u 169181ns cpu0-7 w 135-155 umax 12.14
+  #1 1234u 163362ns cpu0-7 w 152-159 umax 7.74
+  #2 1228u 162488ns cpu0-7 w 149-159 umax 7.81
+  #3 1230u 162039ns cpu0-7 w 150-158 umax 7.89
+  #4 1234u 162210ns cpu0-7 w 152-159 umax 7.82
+  #5 1229u 162655ns cpu0-7 w 151-159 umax 7.80
+[sustained cpu.single.sieve] npu 1328566 ref 840000 score 632.3 threads 1 win 200ms @2.51G spread 0.1% attempts 1
+  cond battery_level=87 thermal_headroom_10s=0.25 -> battery_level=87
+  ghz 2.51>2.51 cur 691x7 2515
+  W  151u 1330413ns cpu7 umax 1.42
+  #1 150u 1328566ns cpu7 umax 1.38
+  #2 151u 1328248ns cpu7 umax 1.37
+  #3 151u 1327828ns cpu7 umax 1.36
+  #4 150u 1328979ns cpu7 umax 1.37
+  #5 151u 1328575ns cpu7 umax 1.37
+[sustained cpu.single.matmul] npu 650752 ref 970000 score 1490.6 threads 1 win 200ms @2.52G spread 0.2% attempts 1
+  cond battery_level=87 thermal_headroom_10s=NaN -> battery_level=87
+  ghz 2.52>2.52 cur 691x7 2515
+  W  306u 654761ns cpu7 umax 0.79
+  #1 307u 650752ns cpu7 umax 0.74
+  #2 308u 650324ns cpu7 umax 0.74
+  #3 307u 651884ns cpu7 umax 0.75
+  #4 307u 650750ns cpu7 umax 0.73
+  #5 307u 651521ns cpu7 umax 0.74
+[sustained cpu.multi.sieve] npu 236723 ref 210000 score 887.1 threads 8 win 200ms @2.17G spread 0.9% attempts 1
+  cond battery_level=87 thermal_headroom_10s=NaN -> battery_level=87
+  ghz 2.22>2.12(1.80-2.52) cur 1804x4 2400x3 2515
+  W  829u 240289ns cpu0-7 w 100-108 umax 4.68
+  #1 842u 236723ns cpu0-7 w 104-108 umax 3.24
+  #2 847u 236704ns cpu0-7 w 105-108 umax 4.02
+  #3 841u 237434ns cpu0-7 w 102-109 umax 3.28
+  #4 839u 238453ns cpu0-7 w 98-110 umax 9.43
+  #5 845u 236314ns cpu0-7 w 104-109 umax 4.79
+[sustained cpu.multi.matmul] npu 163382 ref 240000 score 1469.0 threads 8 win 200ms @2.33G spread 1.2% attempts 1
+  cond battery_level=87 thermal_headroom_10s=NaN -> battery_level=87
+  ghz 2.40>2.27(1.80-2.52) cur 691x4 2400x3 2515
+  W  1172u 168521ns cpu0-7 w 127-165 umax 9.54
+  #1 1223u 163369ns cpu0-7 w 148-158 umax 8.59
+  #2 1225u 163382ns cpu0-7 w 149-156 umax 8.02
+  #3 1239u 162198ns cpu0-7 w 152-159 umax 8.05
+  #4 1220u 163411ns cpu0-7 w 148-158 umax 8.21
+  #5 1217u 164231ns cpu0-7 w 149-157 umax 8.16
+[diagnostics] cond battery_level=87 thermal_headroom_10s=NaN -> battery_level=87 battery_temp_c=24.0
+  boost idle 1000ms (t_ms:GHz unit_ms cpu) 0:2.51G u62.4 cpu1,7 | 250:2.51G u62.4 cpu7 | 500:2.51G u62.4 cpu7 | 750:2.51G u62.4 cpu7 | 1000:2.51G u62.4 cpu7 | 1250:2.51G u62.4 cpu7 | 1500:2.51G u62.4 cpu7 | 1750:2.51G u62.4 cpu7
+  boost idle 4000ms (t_ms:GHz unit_ms cpu) 0:2.51G u62.4 cpu0,7 | 250:2.51G u62.4 cpu7 | 500:2.51G u62.4 cpu7 | 750:2.51G u62.4 cpu7 | 1000:2.51G u62.4 cpu7 | 1250:2.51G u62.4 cpu7 | 1500:2.51G u62.4 cpu7 | 1750:2.51G u62.4 cpu7
+  probe rest 2000ms load 100ms workers 8 | current = mean of per-worker estimate after load, inload = mean of per-worker estimate at 85ms while all workers keep loading (GHz, per-worker min-max)
+    2090ms current 2.280 (1.80-2.52) inload 2.116 (1.80-2.52)
+    4277ms current 2.279 (1.80-2.51) inload 2.116 (1.80-2.52)
+    6456ms current 2.220 (1.80-2.52) inload 2.116 (1.80-2.51)
+    8673ms current 2.307 (1.80-2.52) inload 2.116 (1.80-2.52)
+    10858ms current 2.116 (1.80-2.51) inload 2.116 (1.80-2.51)
+    13044ms current 2.340 (1.80-2.51) inload 2.116 (1.80-2.52)
+    15212ms current 2.443 (2.40-2.52) inload 2.116 (1.80-2.52)
+    17398ms current 2.205 (1.80-2.52) inload 2.116 (1.80-2.52)
+    19586ms current 2.219 (1.80-2.52) inload 2.116 (1.80-2.52)
+    21771ms current 2.317 (1.80-2.52) inload 2.116 (1.80-2.52)
+    23960ms current 2.280 (1.80-2.52) inload 2.116 (1.80-2.52)
+    26109ms current 2.131 (1.80-2.52) inload 2.116 (1.80-2.52)
+  probe 12 samples: current mean 2.261 range 14.4% | (a) current-max mean 2.515 range 0.1% | (b) inload mean 2.116 range 0.0% | inload-max mean 2.515 range 0.0% (range = (max-min)/mean)
+  cluster: kernel threads ms/unit max(longest unit) @GHz(load) = Mcycles/unit | matmul: GF, flops/cycle/thread (sieve: limit 40M, sieve1m: limit 1M, matmul128: n=128, matmul576p: 1/81 of n=576)
+  cpu7 max2515 cap1024:
+    sieve 1T 62.40ms max 62.47ms @2.51G = 156.6Mc cpu7
+    sieve 1T 62.39ms max 62.43ms @2.51G = 156.4Mc cpu7
+    matmul128 1T 0.73ms max 0.82ms @2.50G = 1.8Mc | 5.74GF 2.29f/c cpu7
+    matmul128 1T 0.73ms max 0.79ms @2.50G = 1.8Mc | 5.75GF 2.30f/c cpu7
+    sieve1m 1T 1.33ms max 1.38ms @2.51G = 3.3Mc cpu7
+    sieve1m 1T 1.33ms max 1.41ms @2.51G = 3.3Mc cpu7
+    matmul576p 1T 0.66ms max 0.80ms @2.48G = 1.6Mc | 7.13GF 2.88f/c cpu7
+    matmul576p 1T 0.66ms max 0.75ms @2.48G = 1.6Mc | 7.16GF 2.89f/c cpu7
+  cpu4-6 max2400 cap957:
+    sieve 1T 65.60ms max 65.68ms @2.39G = 157.0Mc cpu6
+    sieve 3T(unpinned) 64.34ms max 65.41ms @2.43G = 156.7Mc cpu5-7
+    matmul128 1T 0.77ms max 0.85ms @2.37G = 1.8Mc | 5.48GF 2.31f/c cpu5
+    matmul128 3T(unpinned) 0.75ms max 0.83ms @2.43G = 1.8Mc | 16.70GF 2.29f/c cpu5-7
+    sieve1m 1T 1.40ms max 1.48ms @2.40G = 3.4Mc cpu6
+    sieve1m 3T(unpinned) 1.48ms max 12.21ms @2.43G = 3.6Mc cpu5-7
+    matmul576p 1T 0.71ms max 1.52ms @2.35G = 1.7Mc | 6.60GF 2.80f/c cpu5
+    matmul576p 3T(unpinned) 0.69ms max 0.85ms @2.42G = 1.7Mc | 20.58GF 2.83f/c cpu5-7
+END part 1/2 chars=7763

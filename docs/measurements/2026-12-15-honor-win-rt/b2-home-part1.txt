@@ -1,0 +1,27 @@
+MobileBench v0.3.0 | app 0.3.0 build 40 (3268732) | run 2026-12-15T14:17:29Z | part 1/1
+device: HONOR AAK-AN00 soc=SM8750 android 17 build=AAK-AN00 11.0.0.117(SP3C00E117R102P2) | arm64 clang 18.0.3 -O2 -ffp-contract=on
+os build_id=HONORAAK-AN00 incremental=11DLDLD117SP3C00E117 security_patch=2026-10-01 fingerprint=HONOR/AAK-AN00/HNAAK:17/HONORAAK-AN00/11DLDLD117SP3C00E117:user/release-keys
+scores peak 0.0(invalid)(unstable) retention 0.0% valid=no INTERRUPTED(left_foreground) cores=8 diag=no
+clock touch 2.95GHz -> wait 10000ms -> baseline 2.29GHz(all-core) | recheck used 0/30000ms | precondition 0ms -> 0.00GHz not-settled
+input touches 0
+topology max_mhz 3532x6 4320x2 capacity 792x6 1024x2
+columns: window units ns/unit cpu | MT: w = units per worker (min-max) | umax = longest unit (ms)
+cond(base) battery_level=77 battery_temp_c=23.0 charging=false power_save=false thermal_headroom_10s=0.35 thermal_status=NONE
+cond: only keys that differ from cond(base) ('=' same as base)
+[peak cpu.single.sieve] npu 1032513 ref 840000 score 813.5 threads 1 win 200ms @2.40G spread 2.0% attempts 1 wait 2000ms chk 2.29
+  ghz 2.40>2.40 cur 2400x6 1017x2 cap 2400x6 1958x2
+  W  191u 1049097ns cpu0 umax 1.56
+  #1 192u 1039715ns cpu0 umax 1.30
+  #2 191u 1052389ns cpu0 umax 2.68
+  #3 193u 1032485ns cpu0 umax 1.31
+  #4 194u 1032513ns cpu0 umax 1.32
+  #5 194u 1031957ns cpu0 umax 1.28
+[peak cpu.single.matmul] npu 443374 ref 970000 score 2187.8 threads 1 win 200ms @3.10G spread 135.1% UNSTABLE attempts 2 wait 2000ms chk 2.29
+  ghz 2.40>3.80 cur 1555x6 3801x2 cap 2400x6 1958x2
+  W  219u 916225ns cpu0 umax 1.38
+  #1 223u 896582ns cpu0 umax 1.14
+  #2 223u 894645ns cpu0 umax 1.14
+  #3 451u 443374ns cpu0,6-7 umax 2.28
+  #4 672u 297703ns cpu1,6-7 umax 2.67
+  #5 669u 299162ns cpu6-7 umax 0.79
+END part 1/1 chars=1786

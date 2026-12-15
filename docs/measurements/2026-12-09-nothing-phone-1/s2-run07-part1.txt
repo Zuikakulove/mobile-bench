@@ -1,0 +1,78 @@
+MobileBench v0.3.0 | app 0.3.0 build 40 (3268732) | run 2026-12-09T13:11:42Z | part 1/1
+device: Nothing A063 soc=SM7325 android 15 build=V3.2-260618-1045 | arm64 clang 18.0.3 -O2 -ffp-contract=on
+os build_id=AQ3A.240929.001 incremental=2606181045 security_patch=2026-07-01 fingerprint=Nothing/Spacewar/Spacewar:15/AQ3A.240929.001/2606181045:user/release-keys
+scores peak 1055.6 sustained 1053.2 retention 99.8% valid=yes cores=8 diag=no
+clock touch 2.41GHz -> wait 10000ms -> baseline 2.38GHz(all-core) | recheck used 6000/30000ms | precondition 3000ms -> 2.28GHz settled
+input touches 1 at_ms 623
+topology max_mhz 1804x4 2400x3 2515 capacity 378x4 957x3 1024
+columns: window units ns/unit cpu | MT: w = units per worker (min-max) | umax = longest unit (ms)
+cond(base) battery_level=82 battery_temp_c=23.0 charging=false power_save=false thermal_headroom_10s=0.19 thermal_status=NONE
+cond: only keys that differ from cond(base) ('=' same as base)
+[peak cpu.single.sieve] npu 1325950 ref 840000 score 633.5 threads 1 win 200ms @2.46G spread 0.1% attempts 1 wait 8000ms chk 2.20 2.20 2.35
+  ghz 2.40>2.52 cur 691x7 2515
+  W  150u 1333750ns cpu6-7 umax 1.70
+  #1 151u 1325880ns cpu7 umax 1.36
+  #2 151u 1325950ns cpu7 umax 1.36
+  #3 151u 1326592ns cpu7 umax 1.35
+  #4 151u 1326119ns cpu7 umax 1.35
+  #5 151u 1325860ns cpu7 umax 1.36
+[peak cpu.single.matmul] npu 656516 ref 970000 score 1477.5 threads 1 win 200ms @2.46G spread 0.3% attempts 1 wait 2000ms chk 2.30
+  ghz 2.40>2.51 cur 691x7 2515
+  W  302u 663035ns cpu4,7 umax 1.26
+  #1 305u 655104ns cpu7 umax 0.77
+  #2 305u 656905ns cpu7 umax 0.74
+  #3 304u 657008ns cpu7 umax 0.74
+  #4 306u 654916ns cpu7 umax 0.74
+  #5 304u 656516ns cpu7 umax 0.77
+[peak cpu.multi.sieve] npu 236345 ref 210000 score 888.5 threads 8 win 200ms @2.26G spread 0.4% attempts 1 wait 2000ms chk 2.27
+  ghz 2.40>2.12(1.80-2.52) cur 1804x4 2400x3 2515
+  W  821u 240282ns cpu0-7 w 99-107 umax 7.88
+  #1 846u 236194ns cpu0-7 w 104-109 umax 3.12
+  #2 845u 237014ns cpu0-7 w 104-109 umax 3.20
+  #3 845u 236043ns cpu0-7 w 104-108 umax 3.21
+  #4 847u 236345ns cpu0-7 w 104-109 umax 3.39
+  #5 844u 236847ns cpu0-7 w 104-109 umax 3.93
+[peak cpu.multi.matmul] npu 160725 ref 240000 score 1493.2 threads 8 win 200ms @2.36G spread 2.7% attempts 1 wait 2000ms chk 2.28
+  ghz 2.40>2.32(1.88-2.51) cur 691x4 1228x3 2515
+  W  1175u 168440ns cpu0-7 w 134-159 umax 13.90
+  #1 1229u 163207ns cpu0-7 w 149-160 umax 7.75
+  #2 1253u 159754ns cpu0-7 w 152-159 umax 7.69
+  #3 1256u 158899ns cpu0-7 w 155-158 umax 8.66
+  #4 1243u 160725ns cpu0-7 w 150-157 umax 8.03
+  #5 1237u 162758ns cpu0-7 w 151-158 umax 7.78
+[sustained cpu.single.sieve] npu 1326122 ref 840000 score 633.4 threads 1 win 200ms @2.46G spread 0.0% attempts 1
+  ghz 2.40>2.52 cur 691x7 2515
+  W  150u 1333847ns cpu6-7 umax 1.70
+  #1 151u 1326274ns cpu7 umax 1.38
+  #2 151u 1326122ns cpu7 umax 1.37
+  #3 151u 1326219ns cpu7 umax 1.36
+  #4 151u 1326059ns cpu7 umax 1.36
+  #5 151u 1325989ns cpu7 umax 1.36
+[sustained cpu.single.matmul] npu 645744 ref 970000 score 1502.1 threads 1 win 200ms @2.51G spread 0.3% attempts 1
+  cond thermal_headroom_10s=NaN -> =
+  ghz 2.51>2.52 cur 691x7 2515
+  W  308u 650116ns cpu7 umax 0.77
+  #1 310u 645744ns cpu7 umax 0.72
+  #2 309u 647141ns cpu7 umax 0.74
+  #3 310u 645299ns cpu7 umax 0.74
+  #4 310u 645203ns cpu7 umax 0.76
+  #5 309u 645912ns cpu7 umax 0.72
+[sustained cpu.multi.sieve] npu 236861 ref 210000 score 886.6 threads 8 win 200ms @2.27G spread 3.0% attempts 1
+  cond thermal_headroom_10s=NaN -> =
+  ghz 2.41>2.12(1.80-2.52) cur 691x4 2400x3 2515
+  W  829u 239331ns cpu0-7 w 98-108 umax 4.98
+  #1 847u 236303ns cpu0-7 w 104-109 umax 3.27
+  #2 844u 236861ns cpu0-7 w 104-108 umax 3.17
+  #3 822u 243295ns cpu0-7 w 99-107 umax 8.11
+  #4 843u 237534ns cpu0-7 w 101-108 umax 3.93
+  #5 845u 236487ns cpu0-7 w 103-109 umax 3.41
+[sustained cpu.multi.matmul] npu 164525 ref 240000 score 1458.7 threads 8 win 200ms @2.03G spread 4.3% attempts 1
+  cond thermal_headroom_10s=NaN -> thermal_headroom_10s=0.20
+  ghz 1.83>2.23(1.80-2.40) cur 691x4 2400x3 2515
+  W  1163u 170432ns cpu0-7 w 129-167 umax 9.51
+  #1 1190u 168911ns cpu0-7 w 138-172 umax 10.79
+  #2 1229u 161917ns cpu0-7 w 140-163 umax 8.27
+  #3 1218u 164525ns cpu0-7 w 147-158 umax 8.70
+  #4 1215u 164595ns cpu0-7 w 148-155 umax 8.09
+  #5 1221u 163859ns cpu0-7 w 149-154 umax 8.24
+END part 1/1 chars=4336

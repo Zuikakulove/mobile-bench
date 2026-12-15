@@ -76,6 +76,20 @@ jobs:
             if ! python3 -I "$A" "${d}"run*.txt > analyze.log; then cat analyze.log; exit 1; fi
             grep -E '^(=====|!!|\?\?|files )' analyze.log || true
           done
+          # 0.3.0 の記録 (docs/PHASE1_PLAN.md P5.2)。ファイル名は s1-run1-part1.txt、s2-run01-part1.txt、
+          # b1-touch-part1.txt などで、run*.txt ではない。基準機と HONOR WIN RT は全ファイルが --strict で通ること
+          for d in docs/measurements/2026-12-09-nothing-phone-1/ docs/measurements/2026-12-15-honor-win-rt/; do
+            echo "== --strict ${d}"
+            if ! python3 -I "$A" --strict "${d}"*-part*.txt > analyze.log; then cat analyze.log; exit 1; fi
+            grep -E '^(=====|!!|\?\?|files )' analyze.log || true
+          done
+          # HONOR Magic7 RSR の段階 1 の 2 回は、パート 2/2 を受け取っていない (docs/measurements/README.md) ので、
+          # --strict なしで例外が出ないこと
+          for d in docs/measurements/2026-12-09-honor-magic7-rsr/; do
+            echo "== (without --strict) ${d}"
+            if ! python3 -I "$A" "${d}"*-part*.txt > analyze.log; then cat analyze.log; exit 1; fi
+            grep -E '^(=====|!!|\?\?|files )' analyze.log || true
+          done
 
       - name: Build core CLI
         run: |

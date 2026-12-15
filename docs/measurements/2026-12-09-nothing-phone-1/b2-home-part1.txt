@@ -1,0 +1,27 @@
+MobileBench v0.3.0 | app 0.3.0 build 40 (3268732) | run 2026-12-09T12:34:07Z | part 1/1
+device: Nothing A063 soc=SM7325 android 15 build=V3.2-260618-1045 | arm64 clang 18.0.3 -O2 -ffp-contract=on
+os build_id=AQ3A.240929.001 incremental=2606181045 security_patch=2026-07-01 fingerprint=Nothing/Spacewar/Spacewar:15/AQ3A.240929.001/2606181045:user/release-keys
+scores peak 0.0(invalid)(unstable) retention 0.0% valid=no INTERRUPTED(left_foreground) cores=8 diag=no
+clock touch 2.38GHz -> wait 10000ms -> baseline 2.22GHz(all-core) | recheck used 0/30000ms | precondition 0ms -> 0.00GHz not-settled
+input touches 1 at_ms 16154
+topology max_mhz 1804x4 2400x3 2515 capacity 378x4 957x3 1024
+columns: window units ns/unit cpu | MT: w = units per worker (min-max) | umax = longest unit (ms)
+cond(base) battery_level=85 battery_temp_c=23.0 charging=false power_save=false thermal_headroom_10s=0.18 thermal_status=NONE
+cond: only keys that differ from cond(base) ('=' same as base)
+[peak cpu.single.sieve] npu 1327959 ref 840000 score 632.5 threads 1 win 200ms @2.02G spread 0.1% attempts 1 wait 2000ms chk 2.20
+  ghz 1.52>2.52 cur 691x7 2515
+  W  149u 1349450ns cpu6-7 umax 2.25
+  #1 150u 1327699ns cpu7 umax 1.37
+  #2 151u 1328377ns cpu7 umax 1.38
+  #3 151u 1327759ns cpu7 umax 1.36
+  #4 150u 1328096ns cpu7 umax 1.37
+  #5 151u 1327959ns cpu7 umax 1.37
+[peak cpu.single.matmul] npu 6948389 ref 970000 score 139.6 threads 1 win 200ms @2.10G spread 94.6% UNSTABLE attempts 1 wait 2000ms chk 2.19 touches 1
+  ghz 2.40>1.80 cur 1804x4 691x3 806
+  W  288u 694699ns cpu5-7 umax 1.25
+  #1 297u 675476ns cpu7 umax 0.76
+  #2 281u 717272ns cpu3,7 umax 8.07
+  #3 28u 7248994ns cpu0,2-3 umax 7.66
+  #4 28u 6990437ns cpu1-2 umax 7.28
+  #5 29u 6948389ns cpu1 umax 7.31
+END part 1/1 chars=1748

@@ -1,0 +1,20 @@
+MobileBench v0.3.0 | app 0.3.0 build 40 (3268732) | run 2026-12-15T13:30:04Z | part 2/2
+  cpu0-5 max3532 cap792:
+    sieve 1T 48.94ms max 49.77ms @2.39G = 117.1Mc cpu0
+    sieve 6T(unpinned) 57.44ms max 69.22ms @2.27G = 130.2Mc cpu1,3-7 error=pin ignored by OS (ran on other cores)
+    matmul128 1T 0.78ms max 0.84ms @2.41G = 1.9Mc | 5.36GF 2.22f/c cpu4-5
+    matmul128 6T(unpinned) 0.76ms max 7.83ms @2.35G = 1.8Mc | 34.02GF 2.42f/c cpu0-7 error=pin ignored by OS (ran on other cores)
+    sieve1m 1T 1.03ms max 1.10ms @2.41G = 2.5Mc cpu1
+    sieve1m 6T(unpinned) 1.07ms max 7.42ms @2.41G = 2.6Mc cpu0-5 error=pin ignored by OS (ran on other cores)
+    matmul576p 1T 0.89ms max 1.00ms @2.41G = 2.2Mc | 5.28GF 2.19f/c cpu5
+    matmul576p 6T(unpinned) 0.90ms max 1.59ms @2.41G = 2.2Mc | 31.30GF 2.16f/c cpu0-5 error=pin ignored by OS (ran on other cores)
+  n    ws1T     wsMT     1T_GF@GHz(cpu)   MT_GF@GHz   MT/1T  worker_units
+  64 96K 320K 5.01@2.41(cpu1) 42.87@2.30 8.56x [6452,4000,6424,6479,6523,6418,6430,6274]
+  128 384K 1280K 5.08@2.41(cpu1) 45.26@2.30 8.91x [3276,2872,3251,3307,3298,3281,3324,3273]
+  192 864K 2880K 5.15@2.41(cpu0) 46.39@2.30 9.01x [2231,2213,2180,2214,2252,2201,2213,2210]
+  256 1536K 5120K 4.49@2.41(cpu0) 37.43@2.29 8.33x [1331,1336,1337,1340,1350,1328,1339,1348]
+  384 3456K 11520K 5.19@2.41(cpu0) 46.48@2.30 8.95x [1112,1110,1126,1096,1121,1101,1099,1100]
+  576 7776K 25920K 8.12@1.97(cpu6) 46.85@2.29 5.77x [745,741,744,735,742,740,742,755]
+  768 13824K 46080K 4.49@2.41(cpu0) 36.83@2.30 8.20x [438,437,437,440,439,443,437,441]
+  freq min/max MHz (848 samples @100ms): 556/2745x6 1017/4089x2
+END part 2/2 chars=1624

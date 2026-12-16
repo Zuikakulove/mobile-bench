@@ -57,9 +57,10 @@ ios/                                SwiftUI
 .github/workflows/
   core-test.yml                     Linux (GCC / clang) で core のユニットテスト
   android.yml                       デバッグ APK をビルドして Artifacts にアップロード
-  ios.yml                           XcodeGen → 署名なしでシミュレータ向けビルド
-  kernel-layout.yml                 一度だけの比較: build 12 / 15 を作り直し、実機で使った APK と比べる
-.github/scripts/                    CI の検査 (バージョンの一致、JNI、カーネルの位置、Swift のパーサ)
+  ios.yml                           XcodeGen → 署名なしでシミュレータ向けビルド、フラグの検査
+  kernel-compare.yml                カーネルの機械語の両 OS の比較と、コンパイラの間の速度比 (報告だけ)
+  kernel-layout.yml                 一度だけの比較: build 12 / 15 を作り直し、実機で使った APK と比べる (手動のみ)
+.github/scripts/                    CI の検査 (バージョンの一致、JNI、フラグ、カーネルの位置と比較、Swift のパーサ)
 ```
 
 ## 計測ルール
@@ -154,7 +155,8 @@ v0.2.x の「総処理量 16 単位を取り合う」方式は、終わりぎわ
    - iOS：`ios/project.yml`（`GCC_OPTIMIZATION_LEVEL=2`。Debug / Release 共通）
    - どちらも `MB_FLAGS_PROFILE=1` を定義します。未定義だと `build_profile.h` が `#error` でビルドを止めます。
    - 実際に最適化が有効だったか（`__OPTIMIZE__`）とコンパイラ名を JSON の `build` に記録します。
-   - CI でも検査します：Android は `compile_commands.json` から core の全ソースが `-O2 -ffp-contract=on -DMB_FLAGS_PROFILE=1` でコンパイルされたことを確認し（`.github/scripts/check_android_flags.py`）、iOS は Xcode のビルド設定をログに出力します。
+   - CI でも検査します：Android は `compile_commands.json` から core の全ソースが `-O2 -ffp-contract=on -DMB_FLAGS_PROFILE=1` でコンパイルされたことを確認し（`.github/scripts/check_android_flags.py`）、iOS は `xcodebuild` のログのコンパイルのコマンドで同じことを確認します（`.github/scripts/check_ios_flags.py`。違えば失敗）。
+   - カーネルの最内ループの命令の並びを、Android の `.so` と iOS の実機向け（署名なし）のビルドで比べ、同じ Mac の上で Apple clang と LLVM 18 系の clang の速度比を出します（`kernel-compare.yml`。今は報告だけ）。
 3. **最適化で処理が消されない工夫**：入力値を `launder()`（インライン asm）でコンパイラから「不明」に見せて定数畳み込みを防ぎ、結果は `do_not_optimize()` で使われたことにします。
 4. **チェックサムによる自己検証**：各テストは計算結果のチェックサム（素数の個数、行列積の重み付き総和）を返し、毎回期待値と照合します。不一致なら `valid: false` になり、総合スコアは 0 になります。
    処理を省略されていないことと、両 OS で同じ計算をしたことが毎回の計測で保証されます。
@@ -237,9 +239,10 @@ CLI でも `mobilebench_cli --diagnostics` で同じ計測ができます。
 | ワークフロー | 実行条件 | 内容 |
 |---|---|---|
 | `core-test.yml` | `core/`、`docs/measurements/tools/`、`.github/scripts/` の変更 | Ubuntu 上で GCC と clang の両方でビルドし、ユニットテストと全テストの実行（チェックサム確認）を行う。3 か所のバージョンの一致を検査する。`analyze_summary.py` に保存済みの記録と CLI の要約を読ませる（0.2.1 の記録と CLI の要約は `--strict`） |
-| `android.yml` | `android/`、`core/`、`.github/scripts/` の変更、手動 | バージョンの一致と JNI の宣言（関数名・シグネチャ）を検査し、デバッグ APK をビルドして Artifacts に `MobileBench-debug-apk` としてアップロード（30 日保持）。CLI の JSON を Kotlin のパーサに読ませるユニットテストを実行し、カーネルの関数とループの位置を `kernel-layout` として上げる（90 日保持） |
-| `ios.yml` | `ios/`、`core/` の変更、手動 | ランナーは `macos-26`、Xcode 26.6（ビルド 17F113）を選び、違う版なら失敗する。バージョンの一致を検査し、Apple clang で core のユニットテスト → CLI の JSON を Swift のパーサに読ませる → XcodeGen → 署名なしでシミュレータ向けにビルド |
-| `kernel-layout.yml` | 自身と `kernel_layout.py` の変更、手動 | 一度だけの比較（`docs/DESIGN.md` §6 C8）。build 12 と build 15 のコミットをビルドし直し、実機で使った APK の `.so` と比べる |
+| `android.yml` | `android/`、`core/`、`.github/scripts/` の変更、手動 | バージョンの一致と JNI の宣言（関数名・シグネチャ）を検査し、デバッグ APK をビルドして Artifacts に `MobileBench-debug-apk` としてアップロード（30 日保持）。CLI の JSON を Kotlin のパーサに読ませるユニットテストを実行し、カーネルの関数とループの位置（64 と 4096 で割った余り）と、`.so` の読み込み区画の境界（`PT_LOAD` の `Align`）を `kernel-layout` として上げる（90 日保持） |
+| `ios.yml` | `ios/`、`core/` の変更、手動 | ランナーは `macos-26`、Xcode 26.6（ビルド 17F113）を選び、違う版なら失敗する。バージョンの一致を検査し、Apple clang で core のユニットテスト → CLI の JSON を Swift のパーサに読ませる → XcodeGen → 署名なしでシミュレータ向けにビルド → ビルドのログで core のフラグ（`-O2` だけ、`-ffp-contract=on`、`MB_FLAGS_PROFILE=1`）を検査（`check_ios_flags.py`。違えば失敗） |
+| `kernel-compare.yml` | `core/`、`ios/project.yml`、`android/app/src/main/cpp/`、自身と使うスクリプトの変更、手動 | `docs/DESIGN.md` §6 の C1〜C3。NDK のツールチェーンで `libmobilebench_jni.so` を、Xcode 26.6 で署名なしの実機向け（`iphoneos`、Release）をビルドし、カーネルの最内ループの命令の並びを比べる（`compare_kernels.py`）。両方のコンパイラの既定の対象 CPU を記録する。macOS のランナーで、カーネルを Apple clang と LLVM 18 系の clang で作り、交互に 20 回ずつ動かして速度比を出す（`core/tools/kernel_ratio.cpp`）。今は報告だけで、差があっても失敗しない。結果は成果物 `kernel-compare`、`kernel-ratio` と実行の Summary（90 日保持） |
+| `kernel-layout.yml` | 手動 | 一度だけの比較（`docs/DESIGN.md` §6 C8。済み）。build 12 と build 15 のコミットをビルドし直し、実機で使った APK の `.so` と比べる。比べる APK の成果物が期限で消えたので、今は手動で動かしても失敗する |
 
 どれも、Actions タブでワークフローを選んで「Run workflow」を押せば手動でも実行できます（`main` に入っているワークフローに限る）。
 
@@ -303,7 +306,7 @@ APK はリポジトリ内の固定デバッグ鍵（`android/app/debug.keystore`
 
 ## iOS について
 
-- 現在は Actions の macOS ランナーで「署名なしでシミュレータ向けビルドが通ること」だけを確認しています。
+- 現在は Actions の macOS ランナーで「署名なしでシミュレータ向けビルドが通ること」を確認しています。`kernel-compare.yml` は、カーネルの機械語を見るために、署名なしで実機向け（`iphoneos`）にもビルドします（インストールや配布はできません）。
 - 実機で動かすには Apple Developer Program への登録（または無料の個人チームでの署名）と、署名用の証明書・プロファイルを Actions のシークレットに登録する作業が必要です。登録後に `ios.yml` へ実機用（`-sdk iphoneos`）のジョブを追加する予定です。
 - Xcode プロジェクトは `ios/project.yml` から XcodeGen で生成するので、`.xcodeproj` はリポジトリに含めていません。
 

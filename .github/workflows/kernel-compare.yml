@@ -153,9 +153,11 @@ jobs:
           objdir="$(dirname "$obj")"
           echo "objects: ${objdir}" | tee -a out/ios-compiler.txt
           mkdir -p out/objects
+          # --show-all-symbols: Mach-O では関数の先頭に一時ラベル (ltmp0) が重なり、関数名が隠れるため。
+          # --aarch64-neon-syntax=generic: Mach-O の既定は Apple 式の表記 (fmla.2d v3, v1, v0[0]) で、Android と比べられないため
           for f in cpu_sieve cpu_matmul timed_kernels; do
             cp "${objdir}/${f}.o" out/objects/
-            "${OBJDUMP}" -d --no-show-raw-insn -C "${objdir}/${f}.o"
+            "${OBJDUMP}" -d --no-show-raw-insn -C --show-all-symbols -mllvm --aarch64-neon-syntax=generic "${objdir}/${f}.o"
           done > out/ios-disasm.txt
           # リンク後のアプリの中のカーネルの関数の位置 (記録だけ。docs/PHASE2_PLAN.md P3.15 の C8)
           app="$(find ios/build/Build/Products -path '*-iphoneos/MobileBench.app/MobileBench' -type f | head -n 1)"

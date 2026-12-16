@@ -35,6 +35,13 @@ KERNEL_PATTERNS = [
 
 # 関数の見出し: "000000000006ccc0 <name>:"(objdump)と "0x6ccc0 <name>:"(kernel_layout.py の出力)の両方を読む
 FUNC_RE = re.compile(r"^(?:0x)?([0-9a-f]+) <(.+)>:\s*$")
+# アセンブラの一時ラベル (Mach-O の ltmp0 など)。関数と同じアドレスに置かれる。関数の見出しとしては使わない
+TEMP_LABEL_RE = re.compile(r"^(ltmp[0-9]+|lCPI.*|l_.*|LBB.*|Ltmp.*)$")
+# 呼ばれにくい経路を別の関数に切り出したもの (Apple clang の "(.cold.1)" など)。比べる対象にしない
+# Apple 式の NEON の表記 ("fmla.2d v3, v1, v0[0]")。Mach-O の逆アセンブルの既定。通常の表記と比べられないので、
+# objdump に -mllvm --aarch64-neon-syntax=generic を付けて通常の表記 ("fmla v3.2d, v1.2d, v0.d[0]") にする
+APPLE_NEON_RE = re.compile(r"^[a-z0-9]+\.[0-9]+[bhsdq]$")
+COLD_RE = re.compile(r" \(\.cold(\.[0-9]+)?\)$")
 INSN_RE = re.compile(r"^\s*([0-9a-f]+):\s+(\S+)(?:\s+(.*))?$")
 BRANCHES = {"b", "cbz", "cbnz", "tbz", "tbnz"}
 TARGET_RE = re.compile(r"^(?:0x)?([0-9a-f]+)$")
@@ -125,15 +132,24 @@ def normalize(mnem, operands):
 
 
 def parse(path):
-    """objdump の出力 -> [(関数名, [(アドレス, 命令, オペランド, 元の行), ...])](出てきた順)。"""
+    """objdump の出力 -> [(関数名, [(アドレス, 命令, オペランド, 元の行), ...])](出てきた順)。
+
+    同じアドレスに見出しが続くとき(--show-all-symbols)は、1 つの関数とみなし、一時ラベルでない名前を使う。
+    """
     funcs = []
     cur = None
+    cur_addr = None
     with open(path, encoding="utf-8", errors="replace") as f:
         for ln in f:
             ln = ln.rstrip("\n")
             m = FUNC_RE.match(ln)
             if m:
-                cur = (m.group(2), [])
+                addr, name = int(m.group(1), 16), m.group(2)
+                if cur is not None and not cur[1] and addr == cur_addr:
+                    if not TEMP_LABEL_RE.match(name):
+                        funcs[-1] = cur = (name, cur[1])
+                    continue
+                cur, cur_addr = (name, []), addr
                 funcs.append(cur)
                 continue
             if cur is None:
@@ -149,7 +165,7 @@ def pick_kernels(funcs, label):
     """KERNEL_PATTERNS ごとに、名前の一致する関数を 1 つ選ぶ。"""
     picked = {}
     for pat in KERNEL_PATTERNS:
-        hits = [(name, insns) for name, insns in funcs if pat in name and insns]
+        hits = [(name, insns) for name, insns in funcs if pat in name and insns and not COLD_RE.search(name)]
         # "matmul_piece" は "MatmulPieceKernel" と重ならないが、念のため完全な名前の一致を優先する
         exact = [h for h in hits if h[0].split("(")[0].endswith(pat)]
         hits = exact or hits
@@ -157,7 +173,8 @@ def pick_kernels(funcs, label):
         if len(names) > 1:
             raise SystemExit(f"ERROR: {label}: {pat} に一致する関数が複数ある: {names}")
         if hits:
-            picked[pat] = hits[0]
+            cold = [name for name, _ in funcs if name.startswith(hits[0][0] + " (.cold")]
+            picked[pat] = (hits[0][0], hits[0][1], cold)
     return picked
 
 
@@ -217,6 +234,11 @@ def main():
     summary = []
     details = []
     any_diff = False
+    for label, d in (("A", a), ("B", b)):
+        apple = sorted({m for _, insns, _ in d.values() for _, m, _, _ in insns if APPLE_NEON_RE.match(m)})
+        if apple:
+            broken.append(f"{label}: Apple 式の NEON の表記がある({', '.join(apple[:5])})。objdump に "
+                          "-mllvm --aarch64-neon-syntax=generic を付けること")
     for pat in KERNEL_PATTERNS:
         if pat not in a or pat not in b:
             broken.append(f"{pat}: 関数が見つからない(A: {'あり' if pat in a else 'なし'}, B: {'あり' if pat in b else 'なし'})")
@@ -227,13 +249,21 @@ def main():
         pairs = min(len(la), len(lb))
         same = sum(1 for i in range(pairs) if la[i]["sig"] == lb[i]["sig"])
         multiset_same = sorted(map(tuple, (l["sig"] for l in la))) == sorted(map(tuple, (l["sig"] for l in lb)))
+        # 位置によらず、同じ並びの最内ループが相手にもあるか
+        sb_all = [tuple(l["sig"]) for l in lb]
+        a_in_b = sum(1 for l in la if tuple(l["sig"]) in sb_all)
         identical = len(la) == len(lb) and same == pairs
         any_diff |= not identical
-        summary.append(f"{pat}: 最内ループ A {len(la)} 個 / B {len(lb)} 個、組 {pairs} のうち一致 {same}、"
-                       f"並びの順を問わない一致 {'あり' if multiset_same else 'なし'} -> {'一致' if identical else '差あり'}")
+        cold = "".join(f"、{side} は .cold に切り出された部分 {len(d[pat][2])} 個(比べない)"
+                       for side, d in (("A", a), ("B", b)) if d[pat][2])
+        summary.append(f"{pat}: 最内ループ A {len(la)} 個 / B {len(lb)} 個、アドレス順の組 {pairs} のうち一致 {same}、"
+                       f"同じ並びが B にもある A の最内ループ {a_in_b} 個、並びの順を問わない全体の一致 "
+                       f"{'あり' if multiset_same else 'なし'}{cold} -> {'一致' if identical else '差あり'}")
         details.append(f"== {pat}")
-        details.append(f"A: {a[pat][0]}(命令 {len(a[pat][1])} 個)")
-        details.append(f"B: {b[pat][0]}(命令 {len(b[pat][1])} 個)")
+        for side, d in (("A", a), ("B", b)):
+            cold = f"。切り出された部分 {len(d[pat][2])} 個(比べない): {', '.join(c.rsplit(' ', 1)[-1] for c in d[pat][2])}" \
+                if d[pat][2] else ""
+            details.append(f"{side}: {d[pat][0]}(命令 {len(d[pat][1])} 個{cold})")
         for i in range(max(len(la), len(lb))):
             x = la[i] if i < len(la) else None
             y = lb[i] if i < len(lb) else None

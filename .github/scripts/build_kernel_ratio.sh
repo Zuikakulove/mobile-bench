@@ -24,7 +24,8 @@ NDK_VERSION="${NDK_VERSION:-27.2.12479018}"
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
 APPLE_CXX="$(xcrun --find clang++)"
 OBJDUMP="$(xcrun --find llvm-objdump 2>/dev/null || xcrun --find objdump)"
-FLAGS=(-std=c++17 -O2 -ffp-contract=on -DMB_FLAGS_PROFILE=1 -Icore/include -Icore/src)
+# -isysroot: xcrun を通さずにコンパイラを呼ぶので、macOS の SDK を明示する
+FLAGS=(-std=c++17 -O2 -ffp-contract=on -DMB_FLAGS_PROFILE=1 -Icore/include -Icore/src -isysroot "$SDK")
 KERNEL_SRCS=(core/src/tests/cpu_sieve.cpp core/src/tests/cpu_matmul.cpp core/src/tests/timed_kernels.cpp)
 INFO="$OUT/compilers.txt"
 : > "$INFO"
@@ -51,7 +52,7 @@ build_variant() {
   "$APPLE_CXX" "$dir/kernel_ratio.o" "$dir"/cpu_*.o "$dir/timed_kernels.o" -o "$OUT/kr-$name" || return 1
   "$OUT/kr-$name" --windows 1 --window-ms 20 --warmup-ms 0 || return 1
   for src in "${KERNEL_SRCS[@]}"; do
-    "$OBJDUMP" -d --no-show-raw-insn -C "$dir/$(basename "$src" .cpp).o"
+    "$OBJDUMP" -d --no-show-raw-insn -C --show-all-symbols -mllvm --aarch64-neon-syntax=generic "$dir/$(basename "$src" .cpp).o"
   done > "$OUT/disasm-$name.txt"
   log "[$name] kernel compiler: $cxx $*"
   log "[$name] version: $("$cxx" --version | head -n 1)"
@@ -67,7 +68,7 @@ other=""
 # (a) Homebrew の llvm@18
 if brew install llvm@18; then
   prefix="$(brew --prefix llvm@18)"
-  if build_variant other "$prefix/bin/clang++" -isysroot "$SDK"; then
+  if build_variant other "$prefix/bin/clang++"; then
     other="(a) Homebrew llvm@18 ($("$prefix/bin/clang++" --version | head -n 1))"
   else
     log "(a) Homebrew llvm@18 は入ったが、ビルドか実行に失敗した"
@@ -92,7 +93,7 @@ if [ -z "$other" ]; then
   if [ -n "$ndk" ]; then
     ndk_cxx="$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin/clang++"
     log "(b) NDK: $ndk ($(grep Pkg.Revision "$ndk/source.properties" 2>/dev/null || echo '?'))"
-    if build_variant other "$ndk_cxx" --target=arm64-apple-macos"$(xcrun --sdk macosx --show-sdk-version)" -isysroot "$SDK" \
+    if build_variant other "$ndk_cxx" --target=arm64-apple-macos"$(xcrun --sdk macosx --show-sdk-version)" \
         -nostdinc++ -isystem "$SDK/usr/include/c++/v1"; then
       other="(b) NDK $NDK_VERSION の clang ($("$ndk_cxx" --version | head -n 1))。カーネルのソースだけを macOS 向けにコンパイルした"
     else

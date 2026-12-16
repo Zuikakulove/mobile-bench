@@ -1183,7 +1183,11 @@ docs/PHASE2_PLAN.md P5.4 の「作業」の 1〜5 です。
 
 | PR | 節 | 計画 | 実装 | 理由 |
 |---|---|---|---|---|
-| (まだない) | | | | |
+| E | P3.6 の 2(ジョブ 1) | NDK のツールチェーンで core のライブラリをビルドし、カーネルを含むオブジェクトを逆アセンブルする | APK と同じ CMake のプロジェクト(`android/app/src/main/cpp`。core を取り込む)を、SDK の CMake 3.22.1、NDK のツールチェーン、Debug でビルドし、リンク後の `libmobilebench_jni.so` を逆アセンブルする | L13 の「Android の `.so` と比べる」に合わせるため。APK の `.so` と `.text` が同じことを確かめられる(最初の実行で一致した。§6 の「CI の結果」の C2) |
+| E | P3.6 の 2(ジョブ 2) | `xcodebuild -sdk iphoneos … build`(構成の指定なし) | 構成を Release と明示した。フラグの検査(`check_ios_flags.py`)を、実機向けのビルドのログにも行う | 配布(TestFlight)と同じ構成にするため。コンパイルのフラグは Debug と同じ(`ios/project.yml`) |
+| E | P3.6 の 3 | `core/tools/kernel_ratio.cpp` で、2 つを交互に 20 回ずつ測る | `kernel_ratio.cpp` はコンパイラごとに別の実行ファイルにし、`.github/scripts/run_kernel_ratio.py` が A B B A … の順に 20 回ずつ起動する。ビルドは `.github/scripts/build_kernel_ratio.sh`。1 回の起動は、ウォームアップ 200 ms と 200 ms の窓 5 つ(窓の中央値)。`core/CMakeLists.txt` にも、ビルドが通るかを見るだけのターゲット(`mobilebench_kernel_ratio`)を足した | 1 つの実行ファイルに 2 つのコンパイラのカーネルを入れると、名前の衝突を避けるために core のソースか名前空間をいじる必要があるため。起動の順を入れ替えて、順番による偏りを打ち消す |
+| E | P3.6 の 4 | `llvm-readelf -l` で `PT_LOAD` の `Align` を出す | `kernel_layout.py` が ELF のプログラムヘッダを直接読む。関数とループの位置に、4096 で割った余りも足した(P3.5 の準備) | 道具の版や出力の形に依存しないため |
+| E | —(P1.4 にない) | — | `kernel-layout.yml`(build 12 と 15 の一度だけの比較)の push での起動をやめ、手動だけにした | `kernel_layout.py` を変えると起動するが、比べる APK の成果物が期限(2026-12-11、12-15)で消えていて、必ず失敗するため。比較の結果は `docs/measurements/2026-11-17-kernel-layout/` にある |
 
 ---
 

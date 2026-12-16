@@ -1188,6 +1188,7 @@ docs/PHASE2_PLAN.md P5.4 の「作業」の 1〜5 です。
 | E | P3.6 の 3 | `core/tools/kernel_ratio.cpp` で、2 つを交互に 20 回ずつ測る | `kernel_ratio.cpp` はコンパイラごとに別の実行ファイルにし、`.github/scripts/run_kernel_ratio.py` が A B B A … の順に 20 回ずつ起動する。ビルドは `.github/scripts/build_kernel_ratio.sh`。1 回の起動は、ウォームアップ 200 ms と 200 ms の窓 5 つ(窓の中央値)。`core/CMakeLists.txt` にも、ビルドが通るかを見るだけのターゲット(`mobilebench_kernel_ratio`)を足した | 1 つの実行ファイルに 2 つのコンパイラのカーネルを入れると、名前の衝突を避けるために core のソースか名前空間をいじる必要があるため。起動の順を入れ替えて、順番による偏りを打ち消す |
 | E | P3.6 の 4 | `llvm-readelf -l` で `PT_LOAD` の `Align` を出す | `kernel_layout.py` が ELF のプログラムヘッダを直接読む。関数とループの位置に、4096 で割った余りも足した(P3.5 の準備) | 道具の版や出力の形に依存しないため |
 | E | —(P1.4 にない) | — | `kernel-layout.yml`(build 12 と 15 の一度だけの比較)の push での起動をやめ、手動だけにした | `kernel_layout.py` を変えると起動するが、比べる APK の成果物が期限(2026-12-11、12-15)で消えていて、必ず失敗するため。比較の結果は `docs/measurements/2026-11-17-kernel-layout/` にある |
+| E | P1.2(core/src、core/include は変えない) | core のコードは変えない | `core/tests/test_runner.cpp` の 1 か所(`runner_records_conditions_and_summary` の `ghz` の行)を、`cur` より後を見ない比較にした。core のコードと要約の書式は変えていない | この PR の push と PR で、Core tests の gcc のジョブが 3 回中 2 回この行で失敗した(同じイメージ ubuntu-26.04、同じ GCC 15.2.0 で、a13d0cd では通った)。`cur` は `/sys/.../cpufreq/scaling_cur_freq` の値で、読めない環境では `-` になる。失敗した回のランナーで読めたためと推測する(ランナーの値は確かめていない) |
 
 ---
 

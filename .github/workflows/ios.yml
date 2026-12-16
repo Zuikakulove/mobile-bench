@@ -7,6 +7,7 @@ on:
       - "core/**"
       - ".github/workflows/ios.yml"
       - ".github/scripts/check_versions.py"
+      - ".github/scripts/check_ios_flags.py"
       - ".github/scripts/swift_parse_check/**"
   pull_request:
     paths:
@@ -14,6 +15,7 @@ on:
       - "core/**"
       - ".github/workflows/ios.yml"
       - ".github/scripts/check_versions.py"
+      - ".github/scripts/check_ios_flags.py"
       - ".github/scripts/swift_parse_check/**"
   workflow_dispatch:
 
@@ -89,10 +91,17 @@ jobs:
 
       - name: Build for iOS Simulator (unsigned)
         working-directory: ios
+        # ログは、次の段のフラグの検査に使う
         run: |
+          set -o pipefail
           xcodebuild -project MobileBench.xcodeproj -scheme MobileBench -configuration Debug \
             -sdk iphonesimulator -destination "generic/platform=iOS Simulator" \
             -derivedDataPath build \
             CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            build
+            build 2>&1 | tee "${RUNNER_TEMP}/xcodebuild-simulator.log"
+
+      - name: Verify core compile flags (-O2)
+        # ビルドのログから core/src のコンパイルのコマンドを取り出し、-O2 だけ、-ffp-contract=on、
+        # MB_FLAGS_PROFILE=1 であることを確かめる。違えば失敗する (docs/PHASE2_PLAN.md P3.6 の 1。check_android_flags.py と同じ考え方)
+        run: python3 -I .github/scripts/check_ios_flags.py --log "${RUNNER_TEMP}/xcodebuild-simulator.log" --repo-root .

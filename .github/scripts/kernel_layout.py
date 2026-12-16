@@ -6,8 +6,11 @@
 
 書き出すもの:
   - .so の SHA-256、ビルド ID、.text のアドレス・ファイル内の位置・大きさ・SHA-256
-  - カーネルの関数(名前に KERNEL_PATTERNS のどれかを含むもの)ごとに、アドレス、大きさ、アドレスを 64 で割った余り、
-    関数の中の後ろ向きの分岐(ループ)の飛び先のアドレスと 64 で割った余り、関数を呼んでいる箇所、逆アセンブル
+  - 読み込み区画(プログラムヘッダの PT_LOAD)ごとに、ファイル内の位置、アドレス、大きさ、境界(Align)と、
+    境界が 16 KiB 以上か(docs/PHASE2_PLAN.md の L14、docs/DESIGN.md §6 V17。報告だけ)
+  - カーネルの関数(名前に KERNEL_PATTERNS のどれかを含むもの)ごとに、アドレス、大きさ、アドレスを 64 と 4096 で
+    割った余り、関数の中の後ろ向きの分岐(ループ)の飛び先のアドレスと 64・4096 で割った余り、関数を呼んでいる箇所、
+    逆アセンブル(4096 の余りは docs/PHASE2_PLAN.md P3.5 の位置の固定を確かめるため。0.3.0 では揃えていない)
   - --apk: APK に入っている .so と、.text の中身・アドレスが同じか
   - --compare-apk / --compare-so: 別のビルド(実機で使った APK など)の .so と、ファイル全体と .text が同じか
 
@@ -47,6 +50,8 @@ SO_NAME = "libmobilebench_jni.so"
 ABI = "arm64-v8a"
 APK_SO_PATH = f"lib/{ABI}/{SO_NAME}"
 LINE = 64  # 余りを出す単位(バイト)
+PAGE = 4096  # もう 1 つの余りの単位(バイト。docs/PHASE2_PLAN.md P3.5)
+PAGE_16K = 16384
 
 # AArch64 の分岐命令(bl は呼び出しなので、ループの判定には使わない)
 BRANCH_RE = re.compile(r"^\s*([0-9a-f]+):\s+(b|b\.\w+|bc\.\w+|cbz|cbnz|tbz|tbnz)\s+(.*)$")
@@ -58,7 +63,7 @@ TARGET_RE = re.compile(r"(?:0x)?([0-9a-f]+) <")
 
 
 class ElfInfo:
-    """64 ビット・リトルエンディアンの ELF の、節の表とビルド ID だけを読む。"""
+    """64 ビット・リトルエンディアンの ELF の、節の表、プログラムヘッダとビルド ID だけを読む。"""
 
     def __init__(self, data):
         if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
@@ -75,6 +80,17 @@ class ElfInfo:
         for sh in raw:
             name = names[sh[0]:names.index(b"\0", sh[0])].decode()
             self.sections[name] = {"type": sh[1], "addr": sh[3], "offset": sh[4], "size": sh[5]}
+        # プログラムヘッダ (Elf64_Phdr: p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align)
+        e_phoff = struct.unpack_from("<Q", data, 0x20)[0]
+        e_phentsize, e_phnum = struct.unpack_from("<HH", data, 0x36)
+        self.segments = []
+        for i in range(e_phnum):
+            p = struct.unpack_from("<IIQQQQQQ", data, e_phoff + i * e_phentsize)
+            self.segments.append({"type": p[0], "flags": p[1], "offset": p[2], "vaddr": p[3],
+                                  "filesz": p[5], "memsz": p[6], "align": p[7]})
+
+    def load_segments(self):
+        return [s for s in self.segments if s["type"] == 1]  # PT_LOAD
 
     def section_bytes(self, name):
         s = self.sections[name]
@@ -102,6 +118,21 @@ def text_summary(label, data):
     return elf, (f"{label}: file sha256 {sha256(data)} size {len(data)} | build-id {elf.build_id()} | "
                  f".text addr 0x{t['addr']:x} offset 0x{t['offset']:x} size 0x{t['size']:x} "
                  f"sha256 {sha256(elf.section_bytes('.text'))} | .symtab {'あり' if elf.has_symtab() else 'なし'}")
+
+
+def load_segment_lines(elf):
+    """PT_LOAD の一覧(docs/PHASE2_PLAN.md の L14。報告だけ)。"""
+    lines = []
+    segs = elf.load_segments()
+    for s in segs:
+        flags = ("R" if s["flags"] & 4 else "-") + ("W" if s["flags"] & 2 else "-") + ("X" if s["flags"] & 1 else "-")
+        lines.append(f"    PT_LOAD {flags} offset 0x{s['offset']:x} vaddr 0x{s['vaddr']:x} filesz 0x{s['filesz']:x} "
+                     f"memsz 0x{s['memsz']:x} | Align 0x{s['align']:x} ({s['align']}) mod {PAGE} = {s['align'] % PAGE} | "
+                     f"vaddr mod {PAGE_16K} = {s['vaddr'] % PAGE_16K}")
+    aligns = sorted({s["align"] for s in segs})
+    lines.append(f"    -> PT_LOAD {len(segs)} 個、Align {', '.join(f'0x{a:x}' for a in aligns)}: "
+                 f"{'すべて 16 KiB 以上' if segs and min(aligns) >= PAGE_16K else '16 KiB 未満のものがある'}")
+    return lines
 
 
 def so_from_apk(path):
@@ -179,7 +210,7 @@ def main():
         lines = [x.strip() for x in run(tool, "--version").splitlines() if x.strip()]
         return next((x for x in lines if "version" in x.lower()), lines[0] if lines else "?")
     out.append(f"tools: {nm}: {version(nm)} / {objdump}: {version(objdump)}")
-    out.append(f"KERNEL_PATTERNS: {', '.join(KERNEL_PATTERNS)} | 余りは {LINE} バイト単位")
+    out.append(f"KERNEL_PATTERNS: {', '.join(KERNEL_PATTERNS)} | 余りは {LINE} バイト単位と {PAGE} バイト単位")
     out.append("")
 
     if args.search_dir:
@@ -190,6 +221,8 @@ def main():
     elf, line = text_summary(f"使った .so ({so_path})", so_data)
     out.append("-- .so")
     out.append(line)
+    out.append("  読み込み区画 (PT_LOAD):")
+    out += load_segment_lines(elf)
     text = elf.section_bytes(".text")
     mismatches = []
 
@@ -201,6 +234,8 @@ def main():
         out.append(f"  -> .text の中身: {'同じ' if same_text else '違う'} / .text のアドレス: "
                    f"{'同じ' if same_addr else '違う'} / ファイル全体: {'同じ' if other == so_data else '違う'}"
                    f"(使った .so と比べて)")
+        out.append("  読み込み区画 (PT_LOAD):")
+        out.extend(load_segment_lines(other_elf))
         if must_match and not (same_text and same_addr):
             mismatches.append(label)
         # シンボル表(.symtab)を除いた .so でも、外に見える関数は動的シンボル(.dynsym)に残る
@@ -210,7 +245,7 @@ def main():
             dyn = kernel_symbols(nm, tmp.name, dynamic=True)
         out.append(f"  カーネルの関数の動的シンボル ({len(dyn)} 個):")
         for addr, size, name in dyn:
-            out.append(f"    addr 0x{addr:x} (mod {LINE} = {addr % LINE}) size {size} {name}")
+            out.append(f"    addr 0x{addr:x} (mod {LINE} = {addr % LINE}, mod {PAGE} = {addr % PAGE}) size {size} {name}")
         return other_elf
 
     apk_so = None
@@ -250,7 +285,8 @@ def main():
         mismatches.append("カーネルの関数が見つからない")
     for addr, size, name in syms:
         out.append(f"{name}")
-        out.append(f"  addr 0x{addr:x} (mod {LINE} = {addr % LINE}) size {size} (0x{size:x}) end 0x{addr + size:x}")
+        out.append(f"  addr 0x{addr:x} (mod {LINE} = {addr % LINE}, mod {PAGE} = {addr % PAGE}) size {size} (0x{size:x}) "
+                   f"end 0x{addr + size:x}")
         loops = []
         for iaddr, ln in full.get(addr, []):
             m = BRANCH_RE.match(ln)
@@ -262,9 +298,10 @@ def main():
             target = int(t.group(1), 16)
             if addr <= target <= iaddr < addr + size:
                 loops.append((target, iaddr, m.group(2)))
-        out.append(f"  後ろ向きの分岐 {len(loops)} 個 (飛び先 / mod {LINE} / 分岐の位置 / 命令 / ループの長さ):")
+        out.append(f"  後ろ向きの分岐 {len(loops)} 個 (飛び先 / mod {LINE} / mod {PAGE} / 分岐の位置 / 命令 / ループの長さ):")
         for target, iaddr, mnem in sorted(loops):
-            out.append(f"    0x{target:x} / {target % LINE:2d} / 0x{iaddr:x} / {mnem} / {iaddr - target + 4} バイト")
+            out.append(f"    0x{target:x} / {target % LINE:2d} / {target % PAGE:4d} / 0x{iaddr:x} / {mnem} / "
+                       f"{iaddr - target + 4} バイト")
         calls = callers.get(addr, []) + plt_callers.get(mangled.get(addr, ""), [])
         out.append(f"  この関数を bl / b で呼ぶ箇所(先頭か PLT へ飛ぶもの) {len(calls)} 個:" + ("" if calls else " なし"))
         for fstart, caddr, mnem in calls:

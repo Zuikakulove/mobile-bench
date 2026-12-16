@@ -49,7 +49,7 @@ build_variant() {
     "$cxx" "${FLAGS[@]}" "$@" -c "$src" -o "$dir/$(basename "$src" .cpp).o" || return 1
   done
   "$APPLE_CXX" "${FLAGS[@]}" -c core/tools/kernel_ratio.cpp -o "$dir/kernel_ratio.o" || return 1
-  "$APPLE_CXX" "$dir/kernel_ratio.o" "$dir"/cpu_*.o "$dir/timed_kernels.o" -o "$OUT/kr-$name" || return 1
+  "$APPLE_CXX" -isysroot "$SDK" "$dir/kernel_ratio.o" "$dir"/cpu_*.o "$dir/timed_kernels.o" -o "$OUT/kr-$name" || return 1
   "$OUT/kr-$name" --windows 1 --window-ms 20 --warmup-ms 0 || return 1
   for src in "${KERNEL_SRCS[@]}"; do
     "$OBJDUMP" -d --no-show-raw-insn -C --show-all-symbols -mllvm --aarch64-neon-syntax=generic "$dir/$(basename "$src" .cpp).o"

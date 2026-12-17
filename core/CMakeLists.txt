@@ -49,6 +49,12 @@ if(MB_BUILD_CLI)
   add_executable(mobilebench_cli tools/cli_main.cpp)
   target_link_libraries(mobilebench_cli PRIVATE mobilebench_core)
   mobilebench_apply_flags(mobilebench_cli)
+  # コンパイラの間の速度比の計測 (CI 用。docs/PHASE2_PLAN.md P3.6 の 3)。ここでは、ビルドが通ることだけを確かめる。
+  # CI (.github/workflows/kernel-compare.yml) は、カーネルのソースをコンパイラごとに別に作ってリンクする
+  add_executable(mobilebench_kernel_ratio tools/kernel_ratio.cpp)
+  target_include_directories(mobilebench_kernel_ratio PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(mobilebench_kernel_ratio PRIVATE mobilebench_core)
+  mobilebench_apply_flags(mobilebench_kernel_ratio)
 endif()
 
 if(MB_BUILD_TESTS)

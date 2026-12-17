@@ -1,0 +1,269 @@
+name: Kernel compare
+
+# カーネルの機械語を、Android (NDK の clang) と iOS の実機向け (iphoneos。Apple clang) で比べ、
+# 同じハードウェアでのコンパイラの間の速度比を出す (docs/DESIGN.md §4-Q2 の検証 2・3、§6 C1・C2・C3。
+# docs/PHASE2_PLAN.md P3.6 の PR-E)。
+#
+# PR-E の段階では報告だけで、命令の並びに差があっても、速度比が 3% を超えても失敗させない
+# (失敗するのは、ビルドできない、比べる関数が見つからない、照合が合わない、など検査そのものが動かない場合)。
+# 結果は、成果物 kernel-compare と kernel-ratio、実行の Summary に出す。原因の判断はしない。
+on:
+  push:
+    paths:
+      - "core/**"
+      - "ios/project.yml"
+      - "android/app/src/main/cpp/**"
+      - ".github/workflows/kernel-compare.yml"
+      - ".github/scripts/compare_kernels.py"
+      - ".github/scripts/check_ios_flags.py"
+      - ".github/scripts/kernel_layout.py"
+      - ".github/scripts/build_kernel_ratio.sh"
+      - ".github/scripts/run_kernel_ratio.py"
+  pull_request:
+    paths:
+      - "core/**"
+      - "ios/project.yml"
+      - "android/app/src/main/cpp/**"
+      - ".github/workflows/kernel-compare.yml"
+      - ".github/scripts/compare_kernels.py"
+      - ".github/scripts/check_ios_flags.py"
+      - ".github/scripts/kernel_layout.py"
+      - ".github/scripts/build_kernel_ratio.sh"
+      - ".github/scripts/run_kernel_ratio.py"
+  workflow_dispatch:
+
+env:
+  # android.yml と同じ版 (app/build.gradle.kts の ndkVersion / cmake version)
+  NDK_VERSION: "27.2.12479018"
+  CMAKE_VERSION: "3.22.1"
+  # ios.yml と同じ版 (docs/DESIGN.md §6 C6)。ios.yml を直したら、ここも直す
+  XCODE_APP: /Applications/Xcode_26.6.app
+  EXPECTED_XCODE_VERSION: "Xcode 26.6"
+  EXPECTED_XCODE_BUILD: "Build version 17F113"
+
+jobs:
+  android:
+    name: Android (NDK clang, arm64-v8a)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SDK packages
+        run: |
+          SDKMANAGER="$(ls -d "${ANDROID_HOME}"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)"
+          yes | "${SDKMANAGER}" --licenses > /dev/null || true
+          "${SDKMANAGER}" --install "ndk;${NDK_VERSION}" "cmake;${CMAKE_VERSION}"
+
+      - name: Build libmobilebench_jni.so with the NDK toolchain
+        # APK と同じ CMake のプロジェクト (android/app/src/main/cpp。core を add_subdirectory で取り込む) を、
+        # AGP と同じ NDK のツールチェーン、SDK の CMake、Debug (デバッグ APK と同じ) でビルドする
+        run: |
+          NDK="${ANDROID_HOME}/ndk/${NDK_VERSION}"
+          CM="${ANDROID_HOME}/cmake/${CMAKE_VERSION}/bin"
+          "${CM}/cmake" -S android/app/src/main/cpp -B build-ndk -G Ninja \
+            -DCMAKE_MAKE_PROGRAM="${CM}/ninja" \
+            -DCMAKE_TOOLCHAIN_FILE="${NDK}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 \
+            -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          "${CM}/cmake" --build build-ndk --verbose
+
+      - name: Disassemble and record the target CPU
+        run: |
+          NDK="${ANDROID_HOME}/ndk/${NDK_VERSION}"
+          TOOLS="${NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mkdir -p out
+          {
+            echo "NDK: ${NDK_VERSION} ($(grep Pkg.Revision "${NDK}/source.properties"))"
+            echo "clang: $("${TOOLS}/clang++" --version | head -n 1)"
+            echo "objdump: $("${TOOLS}/llvm-objdump" --version | grep -i version | head -n 1)"
+            python3 -I - build-ndk/compile_commands.json <<'EOF'
+          import json, shlex, subprocess, sys
+          # cpu_matmul.cpp のコンパイルのコマンドに -### を付け、-cc1 に渡る対象 CPU を出す (docs/DESIGN.md §6 C1 の比較用)
+          e = next(x for x in json.load(open(sys.argv[1])) if x["file"].replace("\\", "/").endswith("/core/src/tests/cpu_matmul.cpp"))
+          args = e.get("arguments") or shlex.split(e["command"])
+          print("command:", " ".join(args))
+          r = subprocess.run(args + ["-###"], cwd=e["directory"], capture_output=True, text=True)
+          t = shlex.split(next(l for l in (r.stderr + r.stdout).splitlines() if '"-cc1"' in l))
+          vals = lambda f: [t[i + 1] for i in range(len(t) - 1) if t[i] == f]
+          print("-triple:", " ".join(vals("-triple")))
+          print("-target-cpu:", " ".join(vals("-target-cpu")) or "(なし)")
+          print(f"-target-feature ({len(vals('-target-feature'))} 個):", " ".join(vals("-target-feature")))
+          EOF
+          } | tee out/android-compiler.txt
+          "${TOOLS}/llvm-objdump" -d --no-show-raw-insn -C --section=.text build-ndk/libmobilebench_jni.so > out/android-disasm.txt
+          python3 -I .github/scripts/kernel_layout.py --so build-ndk/libmobilebench_jni.so --tools-dir "${TOOLS}" \
+            --label "kernel-compare の Android のビルド (${GITHUB_SHA::7})" --out out/android-layout.txt
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-disasm-android
+          path: out/
+          if-no-files-found: error
+          retention-days: 90
+
+  ios:
+    name: iOS devices (iphoneos, Apple clang, unsigned)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select and verify Xcode
+        run: |
+          sudo xcode-select -s "$XCODE_APP"
+          actual="$(xcodebuild -version)"
+          echo "$actual"
+          expected="$(printf '%s\n%s' "$EXPECTED_XCODE_VERSION" "$EXPECTED_XCODE_BUILD")"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::xcodebuild -version is not the expected one (expected: $EXPECTED_XCODE_VERSION / $EXPECTED_XCODE_BUILD)"
+            exit 1
+          fi
+          clang --version
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+
+      - name: Build for iOS devices (iphoneos, unsigned)
+        # 署名なしで実機向けにビルドする (配布用ではない。署名、アーカイブ、TestFlight は扱わない)。
+        # 構成は、配布 (TestFlight) と同じ Release。コンパイルのフラグは Debug と同じ (ios/project.yml)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -project MobileBench.xcodeproj -scheme MobileBench -configuration Release \
+            -sdk iphoneos -destination "generic/platform=iOS" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tee "${RUNNER_TEMP}/xcodebuild-iphoneos.log"
+
+      - name: Check core compile flags and record the target CPU (C1)
+        run: |
+          mkdir -p out
+          set -o pipefail
+          python3 -I .github/scripts/check_ios_flags.py --log "${RUNNER_TEMP}/xcodebuild-iphoneos.log" --repo-root . \
+            --print-target-cpu cpu_matmul.cpp | tee out/ios-compiler.txt
+
+      - name: Disassemble the kernel objects
+        run: |
+          OBJDUMP="$(xcrun --find llvm-objdump 2>/dev/null || xcrun --find objdump)"
+          echo "objdump: ${OBJDUMP} ($("${OBJDUMP}" --version | grep -i version | head -n 1))" | tee -a out/ios-compiler.txt
+          obj="$(find ios/build/Build/Intermediates.noindex -path '*-iphoneos/*' -name cpu_sieve.o | head -n 1)"
+          if [ -z "$obj" ]; then echo "::error::cpu_sieve.o for iphoneos not found"; exit 1; fi
+          objdir="$(dirname "$obj")"
+          echo "objects: ${objdir}" | tee -a out/ios-compiler.txt
+          mkdir -p out/objects
+          # --show-all-symbols: Mach-O では関数の先頭に一時ラベル (ltmp0) が重なり、関数名が隠れるため。
+          # --aarch64-neon-syntax=generic: Mach-O の既定は Apple 式の表記 (fmla.2d v3, v1, v0[0]) で、Android と比べられないため
+          for f in cpu_sieve cpu_matmul timed_kernels; do
+            cp "${objdir}/${f}.o" out/objects/
+            "${OBJDUMP}" -d --no-show-raw-insn -C --show-all-symbols -mllvm --aarch64-neon-syntax=generic "${objdir}/${f}.o"
+          done > out/ios-disasm.txt
+          # リンク後のアプリの中のカーネルの関数の位置 (記録だけ。docs/PHASE2_PLAN.md P3.15 の C8)
+          app="$(find ios/build/Build/Products -path '*-iphoneos/MobileBench.app/MobileBench' -type f | head -n 1)"
+          if [ -n "$app" ]; then
+            xcrun nm -C -n "$app" | grep -E 'count_primes_segmented|matmul_piece|MatmulPieceKernel::run_unit|matmul_blocked' \
+              > out/ios-app-kernel-symbols.txt || true
+            cat out/ios-app-kernel-symbols.txt
+          fi
+          ls -la out out/objects
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-disasm-ios
+          path: out/
+          if-no-files-found: error
+          retention-days: 90
+
+  compare:
+    name: Compare innermost loops (C2, report only)
+    needs: [android, ios]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-disasm-android
+          path: in/android
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-disasm-ios
+          path: in/ios
+
+      - name: Compare
+        # 差があっても失敗させない (PR-E)。比べる関数が見つからないなど、比べられなければ失敗する
+        run: |
+          mkdir -p out
+          python3 -I .github/scripts/compare_kernels.py \
+            --a in/android/android-disasm.txt --a-label "Android arm64-v8a (NDK ${NDK_VERSION} の clang、libmobilebench_jni.so)" \
+            --b in/ios/ios-disasm.txt --b-label "iOS iphoneos arm64 (Xcode 26.6 の Apple clang、オブジェクト)" \
+            --out out/kernel-compare.txt
+          cp in/android/android-compiler.txt in/ios/ios-compiler.txt out/
+          {
+            echo '## Kernel compare (C1, C2)'
+            echo '```'
+            sed -n '/^-- まとめ/,/^結果:/p' out/kernel-compare.txt
+            echo
+            echo '-- Android'; grep -E '^(NDK|clang|-triple|-target-cpu):' out/android-compiler.txt
+            echo '-- iOS'; grep -E '^(compiler|-target \(|-triple|-target-cpu):' out/ios-compiler.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-compare
+          path: out/
+          if-no-files-found: error
+          retention-days: 90
+
+  ratio:
+    name: Speed ratio between compilers (C3, report only)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select and verify Xcode
+        run: |
+          sudo xcode-select -s "$XCODE_APP"
+          actual="$(xcodebuild -version)"
+          echo "$actual"
+          expected="$(printf '%s\n%s' "$EXPECTED_XCODE_VERSION" "$EXPECTED_XCODE_BUILD")"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::xcodebuild -version is not the expected one (expected: $EXPECTED_XCODE_VERSION / $EXPECTED_XCODE_BUILD)"
+            exit 1
+          fi
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize || true
+
+      - name: Build kr-apple and kr-other
+        # NDK と同じ系統の clang は、Homebrew の llvm@18 → NDK の clang の順に試す (build_kernel_ratio.sh の説明)
+        run: bash .github/scripts/build_kernel_ratio.sh out
+
+      - name: Run alternately (20 times each)
+        run: |
+          python3 -I .github/scripts/run_kernel_ratio.py \
+            --a out/kr-apple --a-label "Apple clang (Xcode 26.6)" \
+            --b out/kr-other --b-label "$(cat out/other-label.txt)" \
+            --rounds 20 --out out/kernel-ratio.txt
+          # 参考: 同じ macOS 向けで、2 つのコンパイラの最内ループを比べる (結果は成果物だけに出す)
+          python3 -I .github/scripts/compare_kernels.py \
+            --a out/disasm-apple.txt --a-label "macOS arm64 (Apple clang)" \
+            --b out/disasm-other.txt --b-label "macOS arm64 ($(cat out/other-label.txt))" \
+            --out out/kernel-compare-macos.txt > /dev/null || echo "compare_kernels.py (macOS) exit $?"
+          {
+            echo '## Kernel speed ratio (C3)'
+            echo '```'
+            sed -n '/^A: /,/^-- 起動ごとの値/p' out/kernel-ratio.txt | sed '$d'
+            echo '-- compilers'
+            cat out/compilers.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-ratio
+          path: |
+            out/*.txt
+          if-no-files-found: error
+          retention-days: 90

@@ -610,7 +610,8 @@ TEST(runner_records_conditions_and_summary) {
                                        "@2.50G spread 2.0% attempts 1\n"));
   EXPECT_TRUE(contains(r.summary_text, "\ncond(base) power_save=false thermal_status=1\n"));
   EXPECT_TRUE(contains(r.summary_text, "\n  cond = -> thermal_status=2\n"));
-  EXPECT_TRUE(contains(r.summary_text, "\n  ghz 2.00>3.00 cur -\n"));
+  // cur 以降 (cur と cap) は、実行環境の cpufreq の値で変わる (GitHub のランナーでも、読める VM がある) ので見ない
+  EXPECT_TRUE(contains(r.summary_text, "\n  ghz 2.00>3.00 cur "));
   EXPECT_TRUE(contains(r.summary_text, "\n  W  181u 1100000ns cpu? umax 0.00\n"));
   EXPECT_TRUE(contains(r.summary_text, "\n  #1 200u 1000000ns cpu? umax 0.00\n"));
   EXPECT_TRUE(contains(r.summary_text, "\n  #5 201u 995000ns cpu? umax 0.00\n"));

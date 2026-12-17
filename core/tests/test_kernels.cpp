@@ -89,7 +89,9 @@ TEST(matmul_whole_kernel_matches_blocked) {
       }
     }
     EXPECT_TRUE(c == ref);
-    EXPECT_EQ(kernels::matmul_checksum_rows(c.data(), n, 0, n), matmul_checksum(ref.data(), n));
+    std::vector<double> rw(static_cast<size_t>(n)), cw(static_cast<size_t>(n));
+    kernels::fill_matmul_weights(rw.data(), cw.data(), n);
+    EXPECT_EQ(kernels::matmul_checksum_rows(c.data(), n, 0, n, rw.data(), cw.data()), matmul_checksum(ref.data(), n));
   }
 }
 

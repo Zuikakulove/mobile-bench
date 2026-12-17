@@ -538,14 +538,16 @@ TEST(matmul_checksum_rows_adds_up_to_whole) {
     std::vector<double> a(static_cast<size_t>(n) * n), b(a.size()), c(a.size(), 0.0);
     matmul_fill_inputs(a.data(), b.data(), n);
     matmul_blocked(a.data(), b.data(), c.data(), n, kMatmulBlock);
+    std::vector<double> rw(static_cast<size_t>(n)), cw(static_cast<size_t>(n));
+    kernels::fill_matmul_weights(rw.data(), cw.data(), n);
     std::uint64_t sum = 0;
     for (int i0 = 0; i0 < n; i0 += kMatmulBlock) {
-      sum += kernels::matmul_checksum_rows(c.data(), n, i0, i0 + kMatmulBlock);
+      sum += kernels::matmul_checksum_rows(c.data(), n, i0, i0 + kMatmulBlock, rw.data(), cw.data());
     }
     EXPECT_EQ(sum, matmul_checksum(c.data(), n));
     EXPECT_EQ(sum, matmul_expected_checksum(a.data(), b.data(), n));
-    EXPECT_EQ(kernels::matmul_checksum_rows(c.data(), n, 0, n), matmul_checksum(c.data(), n));
-    EXPECT_EQ(kernels::matmul_checksum_rows(c.data(), n, 5, 5), std::uint64_t{0});  // 空の範囲
+    EXPECT_EQ(kernels::matmul_checksum_rows(c.data(), n, 0, n, rw.data(), cw.data()), matmul_checksum(c.data(), n));
+    EXPECT_EQ(kernels::matmul_checksum_rows(c.data(), n, 5, 5, rw.data(), cw.data()), std::uint64_t{0});  // 空の範囲
   }
 }
 

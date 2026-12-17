@@ -134,6 +134,7 @@ class MatmulPieceKernel final : public TimedKernel {
   int pieces_ = 0;  // blocks_ * blocks_
   std::uint64_t expected_ = 0;
   std::vector<double> a_, b_;  // 全ワーカーで共有 (読み取り専用)
+  std::vector<double> row_w_, col_w_;  // 照合の重みの表 (全ワーカーで共有。読み取り専用)
   std::vector<State> state_;
 };
 
@@ -167,6 +168,7 @@ class MatmulWholeKernel final : public TimedKernel {
   int n_;
   std::uint64_t expected_ = 0;
   std::vector<double> a_, b_;  // 全ワーカーで共有 (読み取り専用)
+  std::vector<double> row_w_, col_w_;  // 照合の重みの表 (全ワーカーで共有。読み取り専用)
   std::vector<State> state_;
 };
 

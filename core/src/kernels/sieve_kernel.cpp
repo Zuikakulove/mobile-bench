@@ -67,9 +67,14 @@ MB_ALWAYS_INLINE MB_NO_BUILTIN uint64_t sieve_body(uint32_t limit, uint32_t segm
       for (; m < high; m += p) seg[m - low] = 0;
       next[i] = static_cast<uint32_t>(m);
     }
-    // 0 と 1 は素数ではない (区間が小さい場合 1 は 2 番目の区間に入る)
-    MB_LOOP_SCALAR
-    for (uint64_t x = low; x < 2 && x < high; ++x) seg[x - low] = 0;
+    // 0 と 1 は素数ではない (区間が小さい場合 1 は 2 番目の区間に入る)。ループにすると、回数の求め方がコンパイラの版で
+    // 変わった (0.4.0 の C2。Apple clang 21 は回数を先に求め、NDK の clang 18 は毎回比べた) ので、分岐で書く
+    if (low == 0) {
+      seg[0] = 0;
+      if (high > 1) seg[1] = 0;
+    } else if (low == 1) {
+      seg[0] = 0;
+    }
     uint32_t c = 0;
     MB_LOOP_SCALAR
     for (uint32_t j = 0; j < len; ++j) c += seg[j];

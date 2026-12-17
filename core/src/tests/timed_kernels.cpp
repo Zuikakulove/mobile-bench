@@ -57,6 +57,9 @@ void MatmulPieceKernel::prepare(int workers) {
   b_.assign(elems, 0.0);
   matmul_fill_inputs(a_.data(), b_.data(), n_);
   expected_ = matmul_expected_checksum(a_.data(), b_.data(), n_);
+  row_w_.assign(static_cast<size_t>(n_), 0.0);
+  col_w_.assign(static_cast<size_t>(n_), 0.0);
+  kernels::fill_matmul_weights(row_w_.data(), col_w_.data(), n_);
   state_ = std::vector<State>(static_cast<size_t>(workers));
   for (auto& s : state_) s.c.assign(elems, 0.0);
 }
@@ -84,7 +87,7 @@ void MatmulPieceKernel::run_unit(int worker) {
   }
   kernels::matmul_piece(a_.data(), b_.data(), c, n_, kMatmulBlock, ii, kk);
   if (bk == blocks_ - 1) {  // この行ブロックの最後の片
-    s.acc += kernels::matmul_checksum_rows(c, n_, ii, ii + kMatmulBlock);
+    s.acc += kernels::matmul_checksum_rows(c, n_, ii, ii + kMatmulBlock, row_w_.data(), col_w_.data());
   }
   if (++s.piece == pieces_) {  // 行列積 1 回が完成した
     const std::uint64_t checksum = s.acc;
@@ -117,6 +120,8 @@ std::uint64_t MatmulPieceKernel::observed_checksum(int worker) const {
 void MatmulPieceKernel::release() {
   a_.clear();
   b_.clear();
+  row_w_.clear();
+  col_w_.clear();
   state_.clear();
 }
 
@@ -129,6 +134,9 @@ void MatmulWholeKernel::prepare(int workers) {
   b_.assign(elems, 0.0);
   matmul_fill_inputs(a_.data(), b_.data(), n_);
   expected_ = matmul_expected_checksum(a_.data(), b_.data(), n_);
+  row_w_.assign(static_cast<size_t>(n_), 0.0);
+  col_w_.assign(static_cast<size_t>(n_), 0.0);
+  kernels::fill_matmul_weights(row_w_.data(), col_w_.data(), n_);
   state_ = std::vector<State>(static_cast<size_t>(workers));
   for (auto& s : state_) s.c.assign(elems, 0.0);
 }
@@ -150,7 +158,7 @@ void MatmulWholeKernel::run_unit(int worker) {
   for (int ii = 0; ii < n_; ii += kMatmulBlock) {
     for (int kk = 0; kk < n_; kk += kMatmulBlock) kernels::matmul_piece(a_.data(), b_.data(), c, n_, kMatmulBlock, ii, kk);
   }
-  const std::uint64_t checksum = kernels::matmul_checksum_rows(c, n_, 0, n_);
+  const std::uint64_t checksum = kernels::matmul_checksum_rows(c, n_, 0, n_, row_w_.data(), col_w_.data());
   do_not_optimize(checksum);
   if (checksum != expected_ && s.ok) {
     s.ok = false;
@@ -173,6 +181,8 @@ std::uint64_t MatmulWholeKernel::observed_checksum(int worker) const {
 void MatmulWholeKernel::release() {
   a_.clear();
   b_.clear();
+  row_w_.clear();
+  col_w_.clear();
   state_.clear();
 }
 

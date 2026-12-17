@@ -54,7 +54,17 @@ void matmul_zero(double* c, int64_t count);
 void matmul_piece(const double* a, const double* b, double* c, int n, int block, int ii, int kk);
 
 // 重み付き総和 sum_ij w_i * C_ij * v_j を、行 [i0, i1) だけについて整数で求める。
-// 行の範囲を重ならないように分けて足すと (符号なし 64 ビットの加算)、行列全体の値 (matmul_checksum) と一致する
-uint64_t matmul_checksum_rows(const double* c, int n, int i0, int i1);
+// row_w[i] = row_weight(i)、col_w[j] = col_weight(j) の表 (n 個ずつ) を、呼び出し側が計測の外で準備する
+// (fill_matmul_weights)。行の範囲を重ならないように分けて足すと (符号なし 64 ビットの加算)、行列全体の値
+// (matmul_checksum) と一致する
+uint64_t matmul_checksum_rows(const double* c, int n, int i0, int i1, const double* row_w, const double* col_w);
+
+// matmul_checksum_rows の重みの表を作る (計測の外。row_w と col_w は n 個ずつ)
+inline void fill_matmul_weights(double* row_w, double* col_w, int n) {
+  for (int i = 0; i < n; ++i) {
+    row_w[i] = row_weight(i);
+    col_w[i] = col_weight(i);
+  }
+}
 
 }  // namespace mb::kernels

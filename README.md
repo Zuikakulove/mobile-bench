@@ -27,7 +27,7 @@ core/                               計測ロジック (C++17)。Android / iOS /
     benchmark_test.h                テストのインターフェース (setup / run_windows / teardown)
     result.h                        結果の構造体と to_json()
     reference_times.h               ★ 基準値 (1 単位あたりの時間) の一元管理 (暫定値)
-    build_profile.h                 ★ コンパイルフラグプロファイル (-O2 等) の検査
+    build_profile.h                 ★ コンパイルフラグプロファイル (-O2 等。v0.4.0 からプロファイル 2) の検査
     version.h                       ★ ベンチマークのバージョン
   src/
     runner.cpp                      計測手順 (開始待ち、回復待ち、窓 6 つ、中央値、安定判定、測り直し) → スコア
@@ -38,6 +38,7 @@ core/                               計測ロジック (C++17)。Android / iOS /
     worker_pool.*                   マルチスレッド用スレッドプール
     platform.*                      OS 依存処理の集約場所
     do_not_optimize.h               最適化による処理の削除を防ぐ
+    kernels/                        計測するカーネルの関数 (標準ライブラリに依存しない。v0.4.0〜)
     tests/                          CPU テスト (篩・行列積の片の単位、窓を続けて測る TimedUnitTest)
   cmake/MobileBenchFlags.cmake      ★ コンパイルフラグ (CMake 側の唯一の定義)
   tests/                            ユニットテスト (外部依存なし / CTest)
@@ -58,7 +59,7 @@ ios/                                SwiftUI
   core-test.yml                     Linux (GCC / clang) で core のユニットテスト
   android.yml                       デバッグ APK をビルドして Artifacts にアップロード
   ios.yml                           XcodeGen → 署名なしでシミュレータ向けビルド、フラグの検査
-  kernel-compare.yml                カーネルの機械語の両 OS の比較と、コンパイラの間の速度比 (報告だけ)
+  kernel-compare.yml                カーネルの機械語の両 OS の比較 (v0.4.0 から必須) と、コンパイラの間の速度比 (報告だけ)
   kernel-layout.yml                 一度だけの比較: build 12 / 15 を作り直し、実機で使った APK と比べる (手動のみ)
 .github/scripts/                    CI の検査 (バージョンの一致、JNI、フラグ、カーネルの位置と比較、Swift のパーサ)
 ```
@@ -91,6 +92,11 @@ ios/                                SwiftUI
 締切で単位を捨てないので、速いコアと遅いコアが混在していても、コアより多いスレッドが動いても、偏りが小さくなります（`docs/DESIGN.md` §1.6(b)、`docs/PHASE1_PLAN.md` P7）。
 v0.2.x の「総処理量 16 単位を取り合う」方式は、終わりぎわに待つスレッドが出て、同じ状態でもスコアが 24% 動いたため廃止しました（`docs/DESIGN.md` §1.7 (4)）。
 行列積の照合は、行 64 本ぶんの結果がそろうたびに足し込み、行列積 1 回が完成した時点で正解と比べます。最後の窓で途中になった行列積は、計測の外で完成させて照合します。
+
+**カーネルの生成コード**（v0.4.0〜。`docs/DESIGN.md` §4-Q2）：計測するループは `core/src/kernels/` の、標準ライブラリに依存しない関数にあります。両 OS のコンパイラで同じ機械語になるように、指定はソースの中に書いています。
+篩のループ（区間の初期化、消し込み、数え上げ）と行列積の照合は、自動ベクトル化・インターリーブ・展開をさせないスカラーのループです。行列積の最内ループは NEON の組み込み関数で書き、1 反復で積和 2 本（double 4 個）に固定しています（x86_64 は同じ結果のスカラー版）。
+計測区間の `memset`（篩の区間の初期化、行列積の行ブロックのゼロ埋め）は、カーネルの中の自前のループに置き換え、ループを `memset` の呼び出しに置き換えることも止めています。
+カーネルの関数は 4096 バイト境界に置き、ほかの関数に展開させないので、ループの位置（4096 で割った余り）はビルドによって変わりません。
 スレッドは計測前に起動しておくので、スレッド生成のコストは計測時間に含まれません。スレッドはコアに固定しません。
 
 ### 2 段階の計測（v0.2.0〜。ピーク段階の手順は v0.3.0〜）
@@ -150,13 +156,14 @@ v0.2.x の「総処理量 16 単位を取り合う」方式は、終わりぎわ
 ## Android と iOS で同じ基準にするための仕組み
 
 1. **同一ソース**：`core/` を Android（NDK clang）と iOS（Apple clang）でそのままコンパイルします。
-2. **コンパイルフラグの統一**：フラグは「プロファイル 1」（`-O2 -ffp-contract=on`、C++17）として定義しています。
+2. **コンパイルフラグの統一**：フラグは「プロファイル 2」（v0.4.0〜。`-O2 -ffp-contract=on`、C++17。AArch64 だけ `-mcpu=generic -mfix-cortex-a53-835769`）として定義しています。
    - Android / Linux：`core/cmake/MobileBenchFlags.cmake`（ビルドタイプが Debug でも必ず `-O2`）
-   - iOS：`ios/project.yml`（`GCC_OPTIMIZATION_LEVEL=2`。Debug / Release 共通）
-   - どちらも `MB_FLAGS_PROFILE=1` を定義します。未定義だと `build_profile.h` が `#error` でビルドを止めます。
+   - iOS：`ios/project.yml`（`GCC_OPTIMIZATION_LEVEL=2`。Debug / Release 共通。AArch64 の 2 つは `OTHER_CFLAGS[arch=arm64]`）
+   - `-mcpu=generic` は、対象 CPU を両 OS でそろえるためです（指定しないと、NDK の clang は generic、Apple clang の iOS 向けは apple-a7 になります。`docs/DESIGN.md` §6 C1）。`-mfix-cortex-a53-835769` は、NDK の clang が Android 向けに既定で入れている Cortex-A53 の不具合対策を、iOS と Linux（AArch64）にも明示して入れるものです。x86_64 には付けません。
+   - どちらも `MB_FLAGS_PROFILE=2` を定義します。未定義や違う値だと `build_profile.h` が `#error` でビルドを止めます。
    - 実際に最適化が有効だったか（`__OPTIMIZE__`）とコンパイラ名を JSON の `build` に記録します。
-   - CI でも検査します：Android は `compile_commands.json` から core の全ソースが `-O2 -ffp-contract=on -DMB_FLAGS_PROFILE=1` でコンパイルされたことを確認し（`.github/scripts/check_android_flags.py`）、iOS は `xcodebuild` のログのコンパイルのコマンドで同じことを確認します（`.github/scripts/check_ios_flags.py`。違えば失敗）。
-   - カーネルの最内ループの命令の並びを、Android の `.so` と iOS の実機向け（署名なし）のビルドで比べ、同じ Mac の上で Apple clang と LLVM 18 系の clang の速度比を出します（`kernel-compare.yml`。今は報告だけ）。
+   - CI でも検査します：Android は `compile_commands.json` から core の全ソースが `-O2 -ffp-contract=on -DMB_FLAGS_PROFILE=2`（arm64-v8a は加えて `-mcpu=generic -mfix-cortex-a53-835769`）でコンパイルされたことを確認し（`.github/scripts/check_android_flags.py`）、iOS は `xcodebuild` のログのコンパイルのコマンドで同じことを確認します（`.github/scripts/check_ios_flags.py`。違えば失敗）。
+   - カーネルの最内ループの命令の並びを、Android の `.so` と iOS の実機向け（署名なし）のビルドで比べます。v0.4.0 から、スコア対象のカーネルで違えば CI が失敗します。同じ Mac の上で Apple clang と LLVM 18 系の clang の速度比も出します（`kernel-compare.yml`。速度比は報告だけ）。
 3. **最適化で処理が消されない工夫**：入力値を `launder()`（インライン asm）でコンパイラから「不明」に見せて定数畳み込みを防ぎ、結果は `do_not_optimize()` で使われたことにします。
 4. **チェックサムによる自己検証**：各テストは計算結果のチェックサム（素数の個数、行列積の重み付き総和）を返し、毎回期待値と照合します。不一致なら `valid: false` になり、総合スコアは 0 になります。
    処理を省略されていないことと、両 OS で同じ計算をしたことが毎回の計測で保証されます。
@@ -165,7 +172,7 @@ v0.2.x の「総処理量 16 単位を取り合う」方式は、終わりぎわ
 7. **JSON の小数はロケール非依存**：自前の整形で、常に `.` 区切りで出力します。
 
 > 注：GCC と clang では最適化の度合いが違います（例：clang は `-O2` でも行列積をベクトル化するため 2 倍以上速い）。
-> モバイルは両 OS とも clang 系ですが、NDK の clang と Apple clang で同じ機械語になるかは、まだ確かめていません（同じソース・同じフラグでも、対象 CPU の指定で機械語が変わる例があります。`docs/DESIGN.md` §1.6(c)、D8）。iOS と Android の比較は暫定の扱いです。Linux の GCC で測ったスコアはスマホのスコアと比べないでください。
+> モバイルは両 OS とも clang 系です。v0.4.0 から、カーネルの最内ループの命令の並びが NDK の clang と Apple clang で同じことを CI で確かめています（`docs/DESIGN.md` §6 C2）。iPhone の実機での確認は済んでいないので、iOS と Android の比較は暫定の扱いです（D8）。Linux の GCC で測ったスコアはスマホのスコアと比べないでください。
 
 ## 計測の内訳と診断モード（切り分け用）
 
@@ -221,7 +228,7 @@ v0.2.0 の 2 段階計測は、この結果をもとに設計しました。
   - 候補 (a)：各スレッドの推定値の最大（`current_max`）。
   - 候補 (b)（`inload`、v0.2.2〜）：全スレッドが負荷を続けたまま、負荷の開始から 85ms の同じ時刻に推定した値の平均（`inload_at_ms`。最小と最大も記録します）。
   - 要約の `probe` の集計の行に、現行、(a)、(b)、(b) の最大のそれぞれについて、12 個の平均と幅（(最大 − 最小) ÷ 平均）を出します。v0.2.1 の案（負荷の後半 50ms に回した加算の数から求める `counted`）は、実機で幅が広がったので v0.2.2 で消しました。
-- **コアの種類ごとの性能**（`diagnostics.clusters`）：同じ capacity・最大周波数のコア群（クラスタ）ごとに、篩（`sieve` = 上限 4000 万の 1 回、`sieve1m` = 上限 100 万の 1 回）と行列積（`matmul128` = n=128 の 1 回、キャッシュに収まるサイズ。`matmul576p` = n=576 の 1/81 の片）を測ります。1スレッドの場合と、クラスタの全コアに1スレッドずつ載せた場合の両方です。`sieve1m` と `matmul576p` はスコア対象の単位で、単位の大きさの規則（最も遅いコアで 10 ms 以下）を確かめるための計測です（`docs/DESIGN.md` §6 V21）。`matmul576p` は、行列積 1 回ぶん（81 片）のウォームアップの後に 3 回ぶん（243 片）を測ります。`sieve` と `matmul128` は v0.2.x と同じ処理で、ビルドの間の比較（§6 V24）に使います。
+- **コアの種類ごとの性能**（`diagnostics.clusters`）：同じ capacity・最大周波数のコア群（クラスタ）ごとに、篩（`sieve` = 上限 4000 万の 1 回、`sieve1m` = 上限 100 万の 1 回）と行列積（`matmul128` = n=128 の 1 回、キャッシュに収まるサイズ。`matmul576p` = n=576 の 1/81 の片）を測ります。1スレッドの場合と、クラスタの全コアに1スレッドずつ載せた場合の両方です。`sieve1m` と `matmul576p` はスコア対象の単位で、単位の大きさの規則（最も遅いコアで 10 ms 以下）を確かめるための計測です（`docs/DESIGN.md` §6 V21）。`matmul576p` は、行列積 1 回ぶん（81 片）のウォームアップの後に 3 回ぶん（243 片）を測ります。`sieve` と `matmul128` は v0.2.x と同じ処理で、ビルドの間の比較（§6 V24）に使います（v0.4.0 からは新しいカーネルで測るので、v0.3.x 以前の値とは機械語が違います）。v0.4.0 から、篩の変種 `sieve1m@0`、`sieve1m@16`、`sieve1m@32`、`sieve1m@48`（`sieve1m` と同じ処理で、最内ループの位置だけを 0〜48 バイトずらしたもの）も測ります。同じビルドの中で、ループの位置によって速さが変わるかを見るためです（§6 V24）。
   - いちばん長かった 1 単位（`max_ms_per_unit`。要約では `max`）も出します。`matmul576p` では片の最大時間です（v0.3.0〜。v0.2.x の `matmul576` = n=576 の 1 回は、`matmul576p` に置き換えました）。
   - 結果は **1単位あたりのサイクル数（Mcycles/unit = ms × 負荷中の GHz）** と **1サイクルあたりの FLOP 数** で出します。こうするとクロック状態の違いに左右されず、コアの種類どうしを比べられます。
   - スレッドをコアに固定（`sched_setaffinity`）するのは Android / Linux の**診断のときだけ**です。スコア対象のテストでは固定しません。iOS は固定できないので、全コアをまとめて固定なしで測ります。
@@ -239,9 +246,9 @@ CLI でも `mobilebench_cli --diagnostics` で同じ計測ができます。
 | ワークフロー | 実行条件 | 内容 |
 |---|---|---|
 | `core-test.yml` | `core/`、`docs/measurements/tools/`、`.github/scripts/` の変更 | Ubuntu 上で GCC と clang の両方でビルドし、ユニットテストと全テストの実行（チェックサム確認）を行う。3 か所のバージョンの一致を検査する。`analyze_summary.py` に保存済みの記録と CLI の要約を読ませる（0.2.1 の記録と CLI の要約は `--strict`） |
-| `android.yml` | `android/`、`core/`、`.github/scripts/` の変更、手動 | バージョンの一致と JNI の宣言（関数名・シグネチャ）を検査し、デバッグ APK をビルドして Artifacts に `MobileBench-debug-apk` としてアップロード（30 日保持）。CLI の JSON を Kotlin のパーサに読ませるユニットテストを実行し、カーネルの関数とループの位置（64 と 4096 で割った余り）と、`.so` の読み込み区画の境界（`PT_LOAD` の `Align`）を `kernel-layout` として上げる（90 日保持） |
-| `ios.yml` | `ios/`、`core/` の変更、手動 | ランナーは `macos-26`、Xcode 26.6（ビルド 17F113）を選び、違う版なら失敗する。バージョンの一致を検査し、Apple clang で core のユニットテスト → CLI の JSON を Swift のパーサに読ませる → XcodeGen → 署名なしでシミュレータ向けにビルド → ビルドのログで core のフラグ（`-O2` だけ、`-ffp-contract=on`、`MB_FLAGS_PROFILE=1`）を検査（`check_ios_flags.py`。違えば失敗） |
-| `kernel-compare.yml` | `core/`、`ios/project.yml`、`android/app/src/main/cpp/`、自身と使うスクリプトの変更、手動 | `docs/DESIGN.md` §6 の C1〜C3。NDK のツールチェーンで `libmobilebench_jni.so` を、Xcode 26.6 で署名なしの実機向け（`iphoneos`、Release）をビルドし、カーネルの最内ループの命令の並びを比べる（`compare_kernels.py`）。両方のコンパイラの既定の対象 CPU を記録する。macOS のランナーで、カーネルを Apple clang と LLVM 18 系の clang で作り、交互に 20 回ずつ動かして速度比を出す（`core/tools/kernel_ratio.cpp`）。今は報告だけで、差があっても失敗しない。結果は成果物 `kernel-compare`、`kernel-ratio` と実行の Summary（90 日保持） |
+| `android.yml` | `android/`、`core/`、`.github/scripts/` の変更、手動 | バージョンの一致と JNI の宣言（関数名・シグネチャ）を検査し、デバッグ APK をビルドして Artifacts に `MobileBench-debug-apk` としてアップロード（30 日保持）。CLI の JSON を Kotlin のパーサに読ませるユニットテストを実行し、カーネルの関数とループの位置（64 と 4096 で割った余り）と、`.so` の読み込み区画の境界（`PT_LOAD` の `Align`）を `kernel-layout` として上げる（90 日保持）。v0.4.0 から、カーネルの関数が 4096 バイト境界にない、外への呼び出しがある、篩の変種の位置がずれていない、`PT_LOAD` の境界が 16 KiB 未満、のどれかなら失敗する（`kernel_layout.py --check`） |
+| `ios.yml` | `ios/`、`core/` の変更、手動 | ランナーは `macos-26`、Xcode 26.6（ビルド 17F113）を選び、違う版なら失敗する。バージョンの一致を検査し、Apple clang で core のユニットテスト → CLI の JSON を Swift のパーサに読ませる → XcodeGen → 署名なしでシミュレータ向けにビルド → ビルドのログで core のフラグ（`-O2` だけ、`-ffp-contract=on`、`MB_FLAGS_PROFILE=2`、arm64 向けは `-mcpu=generic -mfix-cortex-a53-835769`）を検査（`check_ios_flags.py`。違えば失敗） |
+| `kernel-compare.yml` | `core/`、`ios/project.yml`、`android/app/src/main/cpp/`、自身と使うスクリプトの変更、手動 | `docs/DESIGN.md` §6 の C1〜C3。NDK のツールチェーンで `libmobilebench_jni.so` を、Xcode 26.6 で署名なしの実機向け（`iphoneos`、Release）をビルドし、カーネルの最内ループの命令の並びを比べる（`compare_kernels.py`）。両方のコンパイラの既定の対象 CPU を記録する。v0.4.0 から、スコア対象のカーネルの最内ループに差がある、カーネルの関数が 4096 バイト境界にない、外への呼び出しがある、スカラーのカーネルがベクトル化された、カーネルのソースのコンパイルで警告が出た、のどれかなら失敗する（篩の変種は報告だけ）。macOS のランナーで、カーネルをアプリと同じフラグで Apple clang と LLVM 18 系の clang で作り、交互に 60 回ずつ動かして速度比（中央値と最小値）を出す（`core/tools/kernel_ratio.cpp`。速度比は報告だけ）。結果は成果物 `kernel-compare`、`kernel-ratio` と実行の Summary（90 日保持） |
 | `kernel-layout.yml` | 手動 | 一度だけの比較（`docs/DESIGN.md` §6 C8。済み）。build 12 と build 15 のコミットをビルドし直し、実機で使った APK の `.so` と比べる。比べる APK の成果物が期限で消えたので、今は手動で動かしても失敗する |
 
 どれも、Actions タブでワークフローを選んで「Run workflow」を押せば手動でも実行できます（`main` に入っているワークフローに限る）。
@@ -312,7 +319,7 @@ APK はリポジトリ内の固定デバッグ鍵（`android/app/debug.keystore`
 
 ## テストの追加方法（Phase 2 以降）
 
-1. `core/src/tests/` に処理単位を追加します。CPU 系は `mb::detail::TimedKernel`（`timed_kernels.h`）として書き、`TimedUnitTest` に載せます。
+1. `core/src/tests/` に処理単位を追加します。CPU 系は `mb::detail::TimedKernel`（`timed_kernels.h`）として書き、`TimedUnitTest` に載せます。計測するループは `core/src/kernels/` に、標準ライブラリに依存しない関数として置き（`kernel_attrs.h` の属性とループの指定を付ける）、CI の検査（`kernel_layout.py`、`compare_kernels.py`）の一覧に名前を足します。
    - `prepare()`：計測対象外の準備（作業領域の確保、入力の生成）
    - `begin()` / `run_unit()`：計測対象。`run_unit()` が 1 単位。照合できるまとまりが完成したら、その場で照合する（メモリを確保しない）
    - `finish()`：計測の外で、途中のまとまりを完成させて照合する

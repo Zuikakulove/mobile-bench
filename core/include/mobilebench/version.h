@@ -23,10 +23,15 @@
 //          行列積 n=576 の 1/81 の片。マルチの 16 単位の調整を廃止 (D9)。ピーク段階の手順を §5.5 にした (開始待ち 10 秒、
 //          確かめ直しはテストごとに 2 回まで・合計 30 秒)。計測スレッドの設定を core に寄せた (iOS の QoS)。
 //          基準値を「1 単位あたりの時間」に替えた (開発環境の暫定値)。JSON は schema 8
+//   0.4.0  開発中。PR-I までの途中のビルドは測らない (docs/PHASE2_PLAN.md P1.2、P3.1)。
+//          PR-F: カーネルを core/src/kernels/ の標準ライブラリに依存しない関数に分けた (篩のループのベクトル化を止め、
+//          行列積の最内ループを NEON の組み込み関数で書き、計測区間の memset をなくし、カーネルの関数を 4096 バイト境界に
+//          置いた)。フラグプロファイル 2 (AArch64 だけ -mcpu=generic -mfix-cortex-a53-835769)。診断モードに篩の変種
+//          (sieve1m@0〜@48) を足した。基準値は 0.3.0 の暫定値のまま (PR-I で測り直す)。単位、窓、手順は 0.3.0 と同じ。JSON は schema 8
 #pragma once
 
 namespace mb {
 
-inline constexpr const char* kBenchmarkVersion = "0.3.0";
+inline constexpr const char* kBenchmarkVersion = "0.4.0";
 
 }  // namespace mb

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""iOS の Xcode ビルドで core が「フラグプロファイル 1」でコンパイルされたか検査する(docs/PHASE2_PLAN.md P3.6 の 1)。
+"""iOS の Xcode ビルドで core が「フラグプロファイル 2」でコンパイルされたか検査する(docs/PHASE2_PLAN.md P3.6 の 1)。
 
 xcodebuild のログ(標準出力をそのまま保存したもの)から、core/src の下のソースをコンパイルしたコマンドを取り出し、
 各ソースについて
   - -O の指定が -O2 だけであること(ほかの -O がないこと)
-  - -ffp-contract=on と -DMB_FLAGS_PROFILE=1 が付いていること
+  - -ffp-contract=on と -DMB_FLAGS_PROFILE=2 が付いていること
+  - arm64 向け(-target arm64-…)なら、-mcpu=generic と -mfix-cortex-a53-835769 が付き、ほかの -mcpu / -march / -mtune が
+    ないこと(0.4.0。core/cmake/MobileBenchFlags.cmake と同じ。シミュレータの x86_64 向けには付かないこと)
 を確かめる。check_android_flags.py と同じ考え方で、違えば終了コード 1 で終わる。
 あわせて、リポジトリの core/src の下の .cpp が、すべてコンパイルされたことを確かめる(ログの取り違えや、
 差分ビルドでコンパイルが飛ばされた場合に、検査が空振りしないようにする)。
@@ -28,6 +30,16 @@ import sys
 # コンパイルのコマンドの行: clang か clang++ の実行ファイル(パスつき)で始まり、-c でソースを渡すもの
 COMPILER_RE = re.compile(r"(^|/)clang(\+\+)?$")
 OPT_RE = re.compile(r"-O([0-3sz]|fast)?")
+PROFILE = "2"
+AARCH64_FLAGS = ["-mcpu=generic", "-mfix-cortex-a53-835769"]
+CPU_RE = re.compile(r"-m(cpu|arch|tune)=.*")
+
+
+def target_of(args):
+    for i, a in enumerate(args[:-1]):
+        if a in ("-target", "--target"):
+            return args[i + 1]
+    return next((a.split("=", 1)[1] for a in args if a.startswith("--target=")), "")
 
 
 def expand_response_files(args, cwd, depth=0):
@@ -95,8 +107,17 @@ def check(args):
             defines.add(args[i + 1])
         elif a.startswith("-D"):
             defines.add(a[2:])
-    if "MB_FLAGS_PROFILE=1" not in defines:
-        problems.append("missing -DMB_FLAGS_PROFILE=1")
+    if f"MB_FLAGS_PROFILE={PROFILE}" not in defines:
+        problems.append(f"missing -DMB_FLAGS_PROFILE={PROFILE}")
+    cpu = [a for a in args if CPU_RE.fullmatch(a)]
+    a53 = "-mfix-cortex-a53-835769" in args
+    if target_of(args).startswith(("arm64-", "aarch64-")):
+        if cpu != ["-mcpu=generic"]:
+            problems.append(f"cpu={cpu}(arm64 向けは -mcpu=generic だけであること)")
+        if not a53:
+            problems.append("missing -mfix-cortex-a53-835769")
+    elif cpu or a53:
+        problems.append(f"arm64 以外の向けに AArch64 用のフラグがある({cpu + (['-mfix-cortex-a53-835769'] if a53 else [])})")
     return problems
 
 
@@ -147,8 +168,9 @@ def main():
         seen.add(rel)
         n_resp = sum(1 for a in raw_args if a.startswith("@"))
         problems = check(full)
-        opts = [a for a in full if OPT_RE.fullmatch(a)]
-        print(f"  core/src/{rel}: {' '.join(opts)} | 応答ファイル {n_resp} 個 | {'NG: ' + ', '.join(problems) if problems else 'OK'}")
+        opts = [a for a in full if OPT_RE.fullmatch(a)] + [a for a in full if CPU_RE.fullmatch(a)] + \
+            [a for a in full if a == "-mfix-cortex-a53-835769"]
+        print(f"  core/src/{rel}: {target_of(full) or '?'} {' '.join(opts)} | 応答ファイル {n_resp} 個 | {'NG: ' + ', '.join(problems) if problems else 'OK'}")
         if problems:
             errors.append(f"core/src/{rel}: {', '.join(problems)}")
 
@@ -169,7 +191,8 @@ def main():
     if errors:
         print("\n".join(errors))
         sys.exit(1)
-    print("OK: all core sources use flag profile 1 (-O2 -ffp-contract=on -DMB_FLAGS_PROFILE=1)")
+    print(f"OK: all core sources use flag profile {PROFILE} (-O2 -ffp-contract=on -DMB_FLAGS_PROFILE={PROFILE}, "
+          f"arm64: {' '.join(AARCH64_FLAGS)})")
 
 
 if __name__ == "__main__":

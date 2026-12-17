@@ -103,5 +103,5 @@ jobs:
 
       - name: Verify core compile flags (-O2)
         # ビルドのログから core/src のコンパイルのコマンドを取り出し、-O2 だけ、-ffp-contract=on、
-        # MB_FLAGS_PROFILE=1 であることを確かめる。違えば失敗する (docs/PHASE2_PLAN.md P3.6 の 1。check_android_flags.py と同じ考え方)
+        # MB_FLAGS_PROFILE=2、arm64 向けに -mcpu=generic と -mfix-cortex-a53-835769 があることを確かめる。違えば失敗する (docs/PHASE2_PLAN.md P3.6 の 1。check_android_flags.py と同じ考え方)
         run: python3 -I .github/scripts/check_ios_flags.py --log "${RUNNER_TEMP}/xcodebuild-simulator.log" --repo-root .

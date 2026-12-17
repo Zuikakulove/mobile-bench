@@ -3,8 +3,9 @@
 # (docs/DESIGN.md §6 C3。docs/PHASE2_PLAN.md P3.6 の 3)。
 #
 #   kr-apple: カーネルのソースも計測の部分も Apple clang (Xcode) でコンパイルする
-#   kr-other: カーネルのソース (core/src/tests/ の cpu_sieve.cpp、cpu_matmul.cpp、timed_kernels.cpp) だけを、
-#             NDK と同じ系統の clang でコンパイルする。計測の部分のコンパイルとリンクは Apple clang で行う
+#   kr-other: カーネルのソース (core/src/kernels/ の sieve_kernel.cpp、matmul_kernel.cpp と、それを呼ぶ core/src/tests/ の
+#             cpu_sieve.cpp、cpu_matmul.cpp、timed_kernels.cpp) だけを、NDK と同じ系統の clang でコンパイルする。
+#             計測の部分のコンパイルとリンクは Apple clang で行う
 #
 # NDK と同じ系統の clang は、次の順に試す (P3.6 の 3)。
 #   (a) Homebrew の llvm@18
@@ -12,8 +13,10 @@
 #       (macOS の SDK を -isysroot で渡し、標準ライブラリのヘッダは SDK の libc++ を使う。NDK の libc++ は名前空間が違う)
 #   (c) どちらも使えなければ、終了コード 1 で終わる (作業を止めて報告する)
 #
-# フラグはどちらも -std=c++17 -O2 -ffp-contract=on -DMB_FLAGS_PROFILE=1 (フラグプロファイル 1)。
-# 対象 CPU は指定しない (各コンパイラの macOS 向けの既定)。既定の値は -### で調べて compilers.txt に書く。
+# フラグはどちらも、アプリと同じフラグプロファイル 2 の AArch64 向け
+# (-std=c++17 -O2 -ffp-contract=on -mcpu=generic -mfix-cortex-a53-835769 -DMB_FLAGS_PROFILE=2。core/cmake/MobileBenchFlags.cmake)。
+# 0.3.x (PR-E) では対象 CPU を指定せず、どちらも macOS 向けの既定 (apple-m1) だった (docs/PHASE2_PLAN.md P7 の PR-F)。
+# 対象 CPU は -### で調べて compilers.txt に書く。
 #
 # 使い方: build_kernel_ratio.sh <出力ディレクトリ>   (リポジトリの最上位で実行する)
 set -euo pipefail
@@ -25,8 +28,10 @@ SDK="$(xcrun --sdk macosx --show-sdk-path)"
 APPLE_CXX="$(xcrun --find clang++)"
 OBJDUMP="$(xcrun --find llvm-objdump 2>/dev/null || xcrun --find objdump)"
 # -isysroot: xcrun を通さずにコンパイラを呼ぶので、macOS の SDK を明示する
-FLAGS=(-std=c++17 -O2 -ffp-contract=on -DMB_FLAGS_PROFILE=1 -Icore/include -Icore/src -isysroot "$SDK")
-KERNEL_SRCS=(core/src/tests/cpu_sieve.cpp core/src/tests/cpu_matmul.cpp core/src/tests/timed_kernels.cpp)
+FLAGS=(-std=c++17 -O2 -ffp-contract=on -mcpu=generic -mfix-cortex-a53-835769 -DMB_FLAGS_PROFILE=2
+       -Icore/include -Icore/src -isysroot "$SDK")
+KERNEL_SRCS=(core/src/kernels/sieve_kernel.cpp core/src/kernels/matmul_kernel.cpp
+             core/src/tests/cpu_sieve.cpp core/src/tests/cpu_matmul.cpp core/src/tests/timed_kernels.cpp)
 INFO="$OUT/compilers.txt"
 : > "$INFO"
 
@@ -35,8 +40,8 @@ log() { echo "$*" | tee -a "$INFO"; }
 # -### で、-cc1 に渡る対象 CPU を調べる
 target_cpu() {
   local cxx="$1"; shift
-  "$cxx" "${FLAGS[@]}" "$@" -c core/src/tests/cpu_matmul.cpp -o /dev/null -### 2>&1 \
-    | grep -- '"-cc1"' | tr ' ' '\n' | grep -A1 -E '^"-(triple|target-cpu)"$' | tr -d '"' | paste -sd' ' - || true
+  "$cxx" "${FLAGS[@]}" "$@" -c core/src/kernels/matmul_kernel.cpp -o /dev/null -### 2>&1 \
+    | grep -- '"-cc1"' | tr ' ' '\n' | grep -A1 -E '^"-(triple|target-cpu|target-feature)"$' | tr -d '"' | paste -sd' ' - || true
 }
 
 # build_variant <名前> <カーネル用の C++ コンパイラ> [カーネル用の追加フラグ...]
@@ -49,10 +54,11 @@ build_variant() {
     "$cxx" "${FLAGS[@]}" "$@" -c "$src" -o "$dir/$(basename "$src" .cpp).o" || return 1
   done
   "$APPLE_CXX" "${FLAGS[@]}" -c core/tools/kernel_ratio.cpp -o "$dir/kernel_ratio.o" || return 1
-  "$APPLE_CXX" -isysroot "$SDK" "$dir/kernel_ratio.o" "$dir"/cpu_*.o "$dir/timed_kernels.o" -o "$OUT/kr-$name" || return 1
+  "$APPLE_CXX" -isysroot "$SDK" "$dir"/*.o -o "$OUT/kr-$name" || return 1
   "$OUT/kr-$name" --windows 1 --window-ms 20 --warmup-ms 0 || return 1
   for src in "${KERNEL_SRCS[@]}"; do
-    "$OBJDUMP" -d --no-show-raw-insn -C --show-all-symbols -mllvm --aarch64-neon-syntax=generic "$dir/$(basename "$src" .cpp).o"
+    "$OBJDUMP" -d -r --no-show-raw-insn -C --show-all-symbols -mllvm --aarch64-neon-syntax=generic \
+      "$dir/$(basename "$src" .cpp).o"
   done > "$OUT/disasm-$name.txt"
   log "[$name] kernel compiler: $cxx $*"
   log "[$name] version: $("$cxx" --version | head -n 1)"

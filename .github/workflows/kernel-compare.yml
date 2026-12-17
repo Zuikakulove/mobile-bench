@@ -4,8 +4,10 @@ name: Kernel compare
 # 同じハードウェアでのコンパイラの間の速度比を出す (docs/DESIGN.md §4-Q2 の検証 2・3、§6 C1・C2・C3。
 # docs/PHASE2_PLAN.md P3.6 の PR-E)。
 #
-# PR-E の段階では報告だけで、命令の並びに差があっても、速度比が 3% を超えても失敗させない
-# (失敗するのは、ビルドできない、比べる関数が見つからない、照合が合わない、など検査そのものが動かない場合)。
+# 0.4.0 (PR-F) から、スコア対象のカーネル (core/src/kernels/) の最内ループの命令の並びが両 OS で違えば失敗する (C2)。
+# あわせて、カーネルの関数が 4096 バイト境界にあること、外への呼び出し (memset など) がないこと、スカラーのカーネルが
+# ベクトル化されていないこと、カーネルのソースのコンパイルで警告が出ないこと (C4) も確かめる。
+# 篩の変種 (診断だけ) の命令の並びと、速度比 (C3。3% を超えても) は報告だけで、失敗させない (docs/PHASE2_PLAN.md P3.6)。
 # 結果は、成果物 kernel-compare と kernel-ratio、実行の Summary に出す。原因の判断はしない。
 on:
   push:
@@ -65,7 +67,17 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="${NDK}/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 \
             -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-          "${CM}/cmake" --build build-ndk --verbose
+          set -o pipefail
+          "${CM}/cmake" --build build-ndk --verbose 2>&1 | tee "${RUNNER_TEMP}/ndk-build.log"
+
+      - name: Check compiler warnings in the kernel sources (C4)
+        # ループの指定 (#pragma clang loop) と属性 (no_builtin、aligned) を、NDK の clang が警告なしで受け付けたか
+        run: |
+          if grep -nE 'core/src/kernels/[^ :]+:[0-9]+:[0-9]+: warning' "${RUNNER_TEMP}/ndk-build.log"; then
+            echo "::error::warnings in core/src/kernels (NDK clang)"
+            exit 1
+          fi
+          echo "OK: no warnings in core/src/kernels (NDK clang)"
 
       - name: Disassemble and record the target CPU
         run: |
@@ -78,8 +90,8 @@ jobs:
             echo "objdump: $("${TOOLS}/llvm-objdump" --version | grep -i version | head -n 1)"
             python3 -I - build-ndk/compile_commands.json <<'EOF'
           import json, shlex, subprocess, sys
-          # cpu_matmul.cpp のコンパイルのコマンドに -### を付け、-cc1 に渡る対象 CPU を出す (docs/DESIGN.md §6 C1 の比較用)
-          e = next(x for x in json.load(open(sys.argv[1])) if x["file"].replace("\\", "/").endswith("/core/src/tests/cpu_matmul.cpp"))
+          # matmul_kernel.cpp のコンパイルのコマンドに -### を付け、-cc1 に渡る対象 CPU を出す (docs/DESIGN.md §6 C1 の比較用)
+          e = next(x for x in json.load(open(sys.argv[1])) if x["file"].replace("\\", "/").endswith("/core/src/kernels/matmul_kernel.cpp"))
           args = e.get("arguments") or shlex.split(e["command"])
           print("command:", " ".join(args))
           r = subprocess.run(args + ["-###"], cwd=e["directory"], capture_output=True, text=True)
@@ -91,11 +103,13 @@ jobs:
           EOF
           } | tee out/android-compiler.txt
           "${TOOLS}/llvm-objdump" -d --no-show-raw-insn -C --section=.text build-ndk/libmobilebench_jni.so > out/android-disasm.txt
+          # --check: 4096 バイト境界、外への呼び出しなし、篩の変種の位置、PT_LOAD の 16 KiB (docs/PHASE2_PLAN.md P3.5)
           python3 -I .github/scripts/kernel_layout.py --so build-ndk/libmobilebench_jni.so --tools-dir "${TOOLS}" \
-            --label "kernel-compare の Android のビルド (${GITHUB_SHA::7})" --out out/android-layout.txt
+            --label "kernel-compare の Android のビルド (${GITHUB_SHA::7})" --out out/android-layout.txt --check
           ls -la out
 
       - uses: actions/upload-artifact@v4
+        if: always()  # 検査で失敗しても、調べるために成果物を残す
         with:
           name: kernel-disasm-android
           path: out/
@@ -142,33 +156,58 @@ jobs:
           mkdir -p out
           set -o pipefail
           python3 -I .github/scripts/check_ios_flags.py --log "${RUNNER_TEMP}/xcodebuild-iphoneos.log" --repo-root . \
-            --print-target-cpu cpu_matmul.cpp | tee out/ios-compiler.txt
+            --print-target-cpu matmul_kernel.cpp | tee out/ios-compiler.txt
+
+      - name: Check compiler warnings in the kernel sources (C4)
+        # ループの指定と属性を、Apple clang が警告なしで受け付けたか
+        run: |
+          if grep -nE 'core/src/kernels/[^ :]+:[0-9]+:[0-9]+: warning' "${RUNNER_TEMP}/xcodebuild-iphoneos.log"; then
+            echo "::error::warnings in core/src/kernels (Apple clang)"
+            exit 1
+          fi
+          echo "OK: no warnings in core/src/kernels (Apple clang)"
 
       - name: Disassemble the kernel objects
         run: |
           OBJDUMP="$(xcrun --find llvm-objdump 2>/dev/null || xcrun --find objdump)"
           echo "objdump: ${OBJDUMP} ($("${OBJDUMP}" --version | grep -i version | head -n 1))" | tee -a out/ios-compiler.txt
-          obj="$(find ios/build/Build/Intermediates.noindex -path '*-iphoneos/*' -name cpu_sieve.o | head -n 1)"
-          if [ -z "$obj" ]; then echo "::error::cpu_sieve.o for iphoneos not found"; exit 1; fi
+          obj="$(find ios/build/Build/Intermediates.noindex -path '*-iphoneos/*' -name sieve_kernel.o | head -n 1)"
+          if [ -z "$obj" ]; then echo "::error::sieve_kernel.o for iphoneos not found"; exit 1; fi
           objdir="$(dirname "$obj")"
           echo "objects: ${objdir}" | tee -a out/ios-compiler.txt
           mkdir -p out/objects
           # --show-all-symbols: Mach-O では関数の先頭に一時ラベル (ltmp0) が重なり、関数名が隠れるため。
           # --aarch64-neon-syntax=generic: Mach-O の既定は Apple 式の表記 (fmla.2d v3, v1, v0[0]) で、Android と比べられないため
-          for f in cpu_sieve cpu_matmul timed_kernels; do
+          # -r: 再配置も出す (外への呼び出しの検査。compare_kernels.py)
+          for f in sieve_kernel matmul_kernel; do
             cp "${objdir}/${f}.o" out/objects/
-            "${OBJDUMP}" -d --no-show-raw-insn -C --show-all-symbols -mllvm --aarch64-neon-syntax=generic "${objdir}/${f}.o"
+            "${OBJDUMP}" -d -r --no-show-raw-insn -C --show-all-symbols -mllvm --aarch64-neon-syntax=generic "${objdir}/${f}.o"
           done > out/ios-disasm.txt
-          # リンク後のアプリの中のカーネルの関数の位置 (記録だけ。docs/PHASE2_PLAN.md P3.15 の C8)
+
+      - name: Kernel positions in the linked app (C8)
+        # リンク後のアプリの中で、カーネルの関数の先頭が 4096 バイト境界にあること (docs/PHASE2_PLAN.md P3.5、P3.15 の C8)
+        run: |
           app="$(find ios/build/Build/Products -path '*-iphoneos/MobileBench.app/MobileBench' -type f | head -n 1)"
-          if [ -n "$app" ]; then
-            xcrun nm -C -n "$app" | grep -E 'count_primes_segmented|matmul_piece|MatmulPieceKernel::run_unit|matmul_blocked' \
-              > out/ios-app-kernel-symbols.txt || true
-            cat out/ios-app-kernel-symbols.txt
-          fi
+          if [ -z "$app" ]; then echo "::error::MobileBench.app/MobileBench for iphoneos not found"; exit 1; fi
+          xcrun nm -C -n "$app" | grep -E ' mb::kernels::(sieve_segmented|matmul_zero|matmul_piece|matmul_checksum_rows)' \
+            > out/ios-app-kernel-symbols.txt || true
+          cat out/ios-app-kernel-symbols.txt
+          python3 -I - out/ios-app-kernel-symbols.txt <<'EOF'
+          import sys
+          rows = [l.split(None, 2) for l in open(sys.argv[1]) if l.strip()]
+          bad = [r for r in rows if int(r[0], 16) % 4096]
+          for r in rows:
+              print(f"{r[2].split('(')[0]}: 0x{int(r[0], 16):x} mod 4096 = {int(r[0], 16) % 4096}")
+          if len(rows) != 8:
+              sys.exit(f"ERROR: カーネルの関数が 8 個でない ({len(rows)} 個)")
+          if bad:
+              sys.exit("ERROR: 4096 バイト境界にないカーネルの関数がある")
+          print("OK: アプリの中のカーネルの関数 8 個が、すべて 4096 バイト境界にある")
+          EOF
           ls -la out out/objects
 
       - uses: actions/upload-artifact@v4
+        if: always()  # 検査で失敗しても、調べるために成果物を残す
         with:
           name: kernel-disasm-ios
           path: out/
@@ -176,7 +215,7 @@ jobs:
           retention-days: 90
 
   compare:
-    name: Compare innermost loops (C2, report only)
+    name: Compare innermost loops (C2)
     needs: [android, ios]
     runs-on: ubuntu-latest
     steps:
@@ -193,13 +232,17 @@ jobs:
           path: in/ios
 
       - name: Compare
-        # 差があっても失敗させない (PR-E)。比べる関数が見つからないなど、比べられなければ失敗する
+        # スコア対象のカーネルの最内ループに差があれば失敗する (PR-F。--fail-on-diff)。篩の変種は報告だけ。
+        # 外への呼び出し、4096 バイト境界、スカラーのカーネルのベクトル化も確かめる (満たさなければ終了コード 2)
         run: |
           mkdir -p out
+          set +e
           python3 -I .github/scripts/compare_kernels.py \
             --a in/android/android-disasm.txt --a-label "Android arm64-v8a (NDK ${NDK_VERSION} の clang、libmobilebench_jni.so)" \
             --b in/ios/ios-disasm.txt --b-label "iOS iphoneos arm64 (Xcode 26.6 の Apple clang、オブジェクト)" \
-            --out out/kernel-compare.txt
+            --out out/kernel-compare.txt --fail-on-diff --require-align 4096
+          status=$?
+          set -e
           cp in/android/android-compiler.txt in/ios/ios-compiler.txt out/
           {
             echo '## Kernel compare (C1, C2)'
@@ -210,8 +253,10 @@ jobs:
             echo '-- iOS'; grep -E '^(compiler|-target \(|-triple|-target-cpu):' out/ios-compiler.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
       - uses: actions/upload-artifact@v4
+        if: always()  # 検査で失敗しても、調べるために成果物を残す
         with:
           name: kernel-compare
           path: out/
@@ -240,17 +285,18 @@ jobs:
         # NDK と同じ系統の clang は、Homebrew の llvm@18 → NDK の clang の順に試す (build_kernel_ratio.sh の説明)
         run: bash .github/scripts/build_kernel_ratio.sh out
 
-      - name: Run alternately (20 times each)
+      - name: Run alternately (60 times each)
+        # 0.4.0 で 20 → 60 回にし、中央値に加えて最小値と、同じ実行ファイルの中のばらつきを出す (run_kernel_ratio.py)
         run: |
           python3 -I .github/scripts/run_kernel_ratio.py \
             --a out/kr-apple --a-label "Apple clang (Xcode 26.6)" \
             --b out/kr-other --b-label "$(cat out/other-label.txt)" \
-            --rounds 20 --out out/kernel-ratio.txt
+            --rounds 60 --out out/kernel-ratio.txt
           # 参考: 同じ macOS 向けで、2 つのコンパイラの最内ループを比べる (結果は成果物だけに出す)
           python3 -I .github/scripts/compare_kernels.py \
             --a out/disasm-apple.txt --a-label "macOS arm64 (Apple clang)" \
             --b out/disasm-other.txt --b-label "macOS arm64 ($(cat out/other-label.txt))" \
-            --out out/kernel-compare-macos.txt > /dev/null || echo "compare_kernels.py (macOS) exit $?"
+            --out out/kernel-compare-macos.txt --require-align 4096 > /dev/null || echo "compare_kernels.py (macOS) exit $?"
           {
             echo '## Kernel speed ratio (C3)'
             echo '```'
@@ -261,6 +307,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
+        if: always()  # 検査で失敗しても、調べるために成果物を残す
         with:
           name: kernel-ratio
           path: |

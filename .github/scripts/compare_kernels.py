@@ -13,13 +13,18 @@ Android(NDK の clang)の .so と、iOS の実機向け(iphoneos。Apple clang)�
     メモリの形、シフトや拡張の種類、条件)である。レジスタの番号、即値の値、分岐の飛び先のアドレスは比べない
 結果はログと --out のファイルに出す。原因の判断はしない(事実だけを出す)。
 
+関数全体の比較(0.4.0。docs/DESIGN.md §6 C3 の代わり。2026-12-17 の依頼者の決定):
+  必須のカーネル(REQUIRED)は、最内ループに加えて、関数全体の命令の並び(最内ループと同じ正規化。先頭から最後の命令まで。
+  関数の後ろの 4096 バイト境界までの詰め物の nop と、再配置の行は除く)も比べる。違えば --fail-on-diff で終了コード 1。
+  診断だけのカーネル(篩の変種)は、関数全体も報告だけ。
+
 あわせて、各カーネルの関数について次を確かめる(0.4.0。docs/PHASE2_PLAN.md P3.6 の PR-F、§6 C4):
   - 外への呼び出しがない(bl、blr、br、関数の外へ飛ぶ b、分岐の再配置。memset などを呼んでいない)
   - --require-align N: 関数の先頭のアドレスが N の倍数(4096 バイト境界。オブジェクトでは節の中の位置)
   - スカラーのカーネル(SCALAR_KERNELS)に、ベクトルの命令(v レジスタの並び、q レジスタ)がない(ベクトル化されていない)
 これらは、カーネルの関数が見つかれば --fail-on-diff の有無によらず確かめ、満たさなければ終了コード 2 にする。
 
-終了コード: 比べられたら 0(差があっても 0。--fail-on-diff を付けると、必須のカーネル(REQUIRED)の最内ループに差があれば 1。
+終了コード: 比べられたら 0(差があっても 0。--fail-on-diff を付けると、必須のカーネル(REQUIRED)の最内ループか関数全体に差があれば 1。
 診断だけのカーネル(篩の変種)は報告だけ)。カーネルの関数がどちらかの入力に見つからない、最内ループが 1 つもない、
 上の検査を満たさない、などで比べられなければ 2。
 
@@ -268,6 +273,14 @@ def innermost_loops(insns):
     return loops
 
 
+def whole_function(insns):
+    """関数全体の正規化した命令の並び。再配置の行と、末尾の詰め物の nop を除く。"""
+    body = [x for x in insns if x[1] != "reloc"]
+    while body and body[-1][1] == "nop":
+        body.pop()
+    return [normalize(m, o) for _, m, o, _ in body], body
+
+
 def mnemonic_counts(sig):
     counts = {}
     for s in sig:
@@ -319,19 +332,33 @@ def main():
         sb_all = [tuple(l["sig"]) for l in lb]
         a_in_b = sum(1 for l in la if tuple(l["sig"]) in sb_all)
         identical = len(la) == len(lb) and same == pairs
-        any_diff |= not identical
-        required_diff |= (not identical) and pat in REQUIRED
+        wa, ba = whole_function(a[pat][1])
+        wb, bb = whole_function(b[pat][1])
+        whole_same = wa == wb
+        any_diff |= not identical or not whole_same
+        required_diff |= (not identical or not whole_same) and pat in REQUIRED
         cold = "".join(f"、{side} は .cold に切り出された部分 {len(d[pat][2])} 個(比べない)"
                        for side, d in (("A", a), ("B", b)) if d[pat][2])
         summary.append(f"{pat}: 最内ループ A {len(la)} 個 / B {len(lb)} 個、アドレス順の組 {pairs} のうち一致 {same}、"
                        f"同じ並びが B にもある A の最内ループ {a_in_b} 個、並びの順を問わない全体の一致 "
-                       f"{'あり' if multiset_same else 'なし'}{cold} -> {'一致' if identical else '差あり'}"
+                       f"{'あり' if multiset_same else 'なし'}{cold} -> {'一致' if identical else '差あり'} / "
+                       f"関数全体 A {len(wa)} 命令 / B {len(wb)} 命令 -> {'一致' if whole_same else '差あり'}"
                        f"{'' if pat in REQUIRED else '(診断だけ。報告のみ)'}")
         details.append(f"== {pat}")
         for side, d in (("A", a), ("B", b)):
             cold = f"。切り出された部分 {len(d[pat][2])} 個(比べない): {', '.join(c.rsplit(' ', 1)[-1] for c in d[pat][2])}" \
                 if d[pat][2] else ""
             details.append(f"{side}: {d[pat][0]}(命令 {len(d[pat][1])} 個{cold})")
+        details.append(f"-- 関数全体: {'一致' if whole_same else '差あり'}(A {len(wa)} 命令 / B {len(wb)} 命令。末尾の詰め物の nop を除く)")
+        if not whole_same:
+            details.append("  命令の並びの差(正規化。関数の先頭からのバイト数。'- ' A だけ、'+ ' B だけ。一致した部分は数だけ):")
+            sm = difflib.SequenceMatcher(a=wa, b=wb, autojunk=False)
+            for tag, i1, i2, j1, j2 in sm.get_opcodes():
+                if tag == "equal":
+                    details.append(f"      (一致 {i2 - i1} 命令)")
+                    continue
+                details += [f"    - +0x{ba[k][0] - a[pat][3]:x} {wa[k]}" for k in range(i1, i2)]
+                details += [f"    + +0x{bb[k][0] - b[pat][3]:x} {wb[k]}" for k in range(j1, j2)]
         for i in range(max(len(la), len(lb))):
             x = la[i] if i < len(la) else None
             y = lb[i] if i < len(lb) else None
@@ -369,7 +396,8 @@ def main():
     out.append("")
     out.append("結果: " + ("比べられないもの、または検査を満たさないものがある" if broken else
                          ("必須のカーネルに差あり" if required_diff else
-                          ("診断だけのカーネルに差あり(必須のカーネルは一致)" if any_diff else "すべての最内ループが一致"))))
+                          ("診断だけのカーネルに差あり(必須のカーネルは一致)" if any_diff else
+                           "すべての最内ループと関数全体が一致"))))
     out.append("")
     head = list(out)
     out += details

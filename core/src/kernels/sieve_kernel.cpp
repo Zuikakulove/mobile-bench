@@ -30,20 +30,24 @@ MB_ALWAYS_INLINE uint32_t isqrt32(uint32_t v) {
 MB_ALWAYS_INLINE MB_NO_BUILTIN uint64_t sieve_body(uint32_t limit, uint32_t segment_bytes, uint64_t* seg_words,
                                                    uint8_t* small, uint32_t* primes, uint32_t* next) {
   if (limit <= 2) return 0;
+  // 添字と数は、すべて 64 ビットで持つ。32 ビットと 64 ビットが混じると、切り詰めや拡張の命令 (ubfx と lsr、
+  // uxtw の付け方など) の選び方がコンパイラの版で変わった (0.4.0 の C2 を関数全体に広げたとき。docs/PHASE2_PLAN.md P7)
+  const uint64_t n = limit;
+  const uint64_t seg_len = segment_bytes;
 
   // 1) sqrt(limit - 1) 以下の素数を素朴な篩で求める
-  const uint32_t root = isqrt32(limit - 1);
+  const uint64_t root = isqrt32(limit - 1);
   MB_LOOP_SCALAR
-  for (uint32_t i = 0; i <= root; ++i) small[i] = 1;
-  uint32_t prime_count = 0;
+  for (uint64_t i = 0; i <= root; ++i) small[i] = 1;
+  uint64_t prime_count = 0;
   MB_LOOP_SCALAR
-  for (uint32_t i = 2; i <= root; ++i) {
+  for (uint64_t i = 2; i <= root; ++i) {
     if (!small[i]) continue;
-    primes[prime_count] = i;
-    next[prime_count] = i * i;
+    primes[prime_count] = static_cast<uint32_t>(i);
+    next[prime_count] = static_cast<uint32_t>(i * i);
     ++prime_count;
     MB_LOOP_SCALAR
-    for (uint32_t j = i * i; j <= root; j += i) small[j] = 0;
+    for (uint64_t j = i * i; j <= root; j += i) small[j] = 0;
   }
 
   // 2) 区間ごとに合成数を消して数える。区間は 8 バイトずつ初期化し、1 バイトずつ消して数える
@@ -51,36 +55,31 @@ MB_ALWAYS_INLINE MB_NO_BUILTIN uint64_t sieve_body(uint32_t limit, uint32_t segm
   uint8_t* seg = reinterpret_cast<uint8_t*>(seg_words);
   uint64_t count = 0;
   MB_LOOP_SCALAR
-  for (uint64_t low = 0; low < limit; low += segment_bytes) {
-    const uint64_t high = (low + segment_bytes < limit) ? low + segment_bytes : limit;
-    const uint32_t len = static_cast<uint32_t>(high - low);
-    const uint32_t words = len / 8;
+  for (uint64_t low = 0; low < n; low += seg_len) {
+    const uint64_t high = (low + seg_len < n) ? low + seg_len : n;
+    const uint64_t len = high - low;
+    const uint64_t words = len / 8;
     MB_LOOP_SCALAR
-    for (uint32_t w = 0; w < words; ++w) seg_words[w] = kOnes;
+    for (uint64_t w = 0; w < words; ++w) seg_words[w] = kOnes;
     MB_LOOP_SCALAR
-    for (uint32_t j = words * 8; j < len; ++j) seg[j] = 1;  // 端数 (最後の区間だけ)
+    for (uint64_t j = words * 8; j < len; ++j) seg[j] = 1;  // 端数 (最後の区間だけ)
     MB_LOOP_SCALAR
-    for (uint32_t i = 0; i < prime_count; ++i) {
-      const uint32_t p = primes[i];
+    for (uint64_t i = 0; i < prime_count; ++i) {
+      const uint64_t p = primes[i];
       uint64_t m = next[i];
       MB_LOOP_SCALAR
       for (; m < high; m += p) seg[m - low] = 0;
       next[i] = static_cast<uint32_t>(m);
     }
-    // 0 と 1 は素数ではない (区間が小さい場合 1 は 2 番目の区間に入る)。ループにすると、回数の求め方がコンパイラの版で
-    // 変わった (0.4.0 の C2。Apple clang 21 は回数を先に求め、NDK の clang 18 は毎回比べた) ので、分岐で書く
-    if (low == 0) {
-      seg[0] = 0;
-      if (high > 1) seg[1] = 0;
-    } else if (low == 1) {
-      seg[0] = 0;
-    }
-    uint32_t c = 0;
+    uint64_t c = 0;
     MB_LOOP_SCALAR
-    for (uint32_t j = 0; j < len; ++j) c += seg[j];
+    for (uint64_t j = 0; j < len; ++j) c += seg[j];
     count += c;
   }
-  return count;
+  // 0 と 1 は素数ではない。消し込みは p * p (4 以上) から始まるので、0 と 1 は消されずに 1 のまま数えられている。
+  // limit > 2 なので、どちらも [0, limit) に入る。区間の中で消すと、分岐の並べ方がコンパイラの版で変わった
+  // (0.4.0 の C2。docs/PHASE2_PLAN.md P7) ので、最後に 2 を引く
+  return count - 2;
 }
 
 // 関数の先頭 (4096 バイト境界) の直後に置く nop。AArch64 の nop は 4 バイトなので、PadBytes / 4 個

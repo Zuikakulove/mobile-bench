@@ -19,6 +19,7 @@
 #include "window_recorder.h"
 
 using namespace mb::detail;
+namespace kernels = mb::kernels;
 
 namespace {
 
@@ -533,26 +534,30 @@ TEST(sieve_timed_kernel_detects_wrong_count) {
 }
 
 TEST(matmul_checksum_rows_adds_up_to_whole) {
-  for (int n : {64, 128, 192}) {
+  for (int n : {64, 128, 192, 576}) {
     std::vector<double> a(static_cast<size_t>(n) * n), b(a.size()), c(a.size(), 0.0);
     matmul_fill_inputs(a.data(), b.data(), n);
     matmul_blocked(a.data(), b.data(), c.data(), n, kMatmulBlock);
     std::uint64_t sum = 0;
-    for (int i0 = 0; i0 < n; i0 += kMatmulBlock) sum += matmul_checksum_rows(c.data(), n, i0, i0 + kMatmulBlock);
+    for (int i0 = 0; i0 < n; i0 += kMatmulBlock) {
+      sum += kernels::matmul_checksum_rows(c.data(), n, i0, i0 + kMatmulBlock);
+    }
     EXPECT_EQ(sum, matmul_checksum(c.data(), n));
     EXPECT_EQ(sum, matmul_expected_checksum(a.data(), b.data(), n));
-    EXPECT_EQ(matmul_checksum_rows(c.data(), n, 0, n), matmul_checksum(c.data(), n));
-    EXPECT_EQ(matmul_checksum_rows(c.data(), n, 5, 5), std::uint64_t{0});  // 空の範囲
+    EXPECT_EQ(kernels::matmul_checksum_rows(c.data(), n, 0, n), matmul_checksum(c.data(), n));
+    EXPECT_EQ(kernels::matmul_checksum_rows(c.data(), n, 5, 5), std::uint64_t{0});  // 空の範囲
   }
 }
 
 TEST(matmul_piece_all_pieces_equal_blocked) {
-  for (int n : {64, 128, 192}) {
+  for (int n : {64, 128, 192, 576}) {
     std::vector<double> a(static_cast<size_t>(n) * n), b(a.size()), ref(a.size(), 0.0), c(a.size(), 0.0);
     matmul_fill_inputs(a.data(), b.data(), n);
     matmul_blocked(a.data(), b.data(), ref.data(), n, kMatmulBlock);
     for (int ii = 0; ii < n; ii += kMatmulBlock) {
-      for (int kk = 0; kk < n; kk += kMatmulBlock) matmul_piece(a.data(), b.data(), c.data(), n, kMatmulBlock, ii, kk);
+      for (int kk = 0; kk < n; kk += kMatmulBlock) {
+        kernels::matmul_piece(a.data(), b.data(), c.data(), n, kMatmulBlock, ii, kk);
+      }
     }
     EXPECT_TRUE(c == ref);  // 整数値なので完全一致する
   }

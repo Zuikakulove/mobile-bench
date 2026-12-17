@@ -418,7 +418,30 @@ def report_windows(r):
             worst = m["max"] if m["max"] is not None else m["ms"]
             print(f"cpu{c['cpus']:4s} {m['threads']}T{'(unpinned)' if m['unpinned'] else ''} {label}: 平均 {m['ms']:.2f} ms "
                   f"max {worst:.2f} ms ({worst / 10 * 100:.0f}% of 10 ms){'  > 10 ms' if worst > 10 else ''}")
+    report_sieve_variants(r)
     print()
+
+
+def report_sieve_variants(r):
+    """篩の変種 (0.4.0。sieve1m@0〜@48。最内ループの位置だけをずらしたもの) の差 (docs/DESIGN.md §6 V24)。"""
+    rows = []
+    for c in r["clusters"]:
+        for threads in sorted({m["threads"] for m in c["measures"]}):
+            ms = {m["kernel"]: m for m in c["measures"] if m["threads"] == threads}
+            var = [(k, ms[k]) for k in ("sieve1m@0", "sieve1m@16", "sieve1m@32", "sieve1m@48") if k in ms]
+            if var:
+                rows.append((c, threads, ms.get("sieve1m"), var))
+    if not rows:
+        return
+    print()
+    print("-- 篩の変種 (V24。上限 100 万。最内ループの位置を 0/16/32/48 バイトずらした。差 = (最大 - 最小) / 最小)")
+    for c, threads, base, var in rows:
+        vals = [m["ms"] for _, m in var]
+        spread = (max(vals) - min(vals)) / min(vals) * 100 if min(vals) > 0 else 0.0
+        flags = "".join(" (unpinned)" for _, m in var[:1] if any(x["unpinned"] for _, x in var))
+        text = " ".join(f"{k.split('@')[1]}:{m['ms']:.2f}" for k, m in var)
+        b = f" | sieve1m {base['ms']:.2f}" if base else ""
+        print(f"cpu{c['cpus']:4s} {threads}T{flags} ms/unit {text}{b} | 差 {spread:.1f}%")
 
 
 def report_probe(r):

@@ -39,6 +39,12 @@ constexpr ClusterSpec kClusterSpecs[] = {
     {"matmul128", 300},   // 0.2.x と同じ処理 (n=128 の 1 回)。同上
     {"sieve1m", 60},      // スコア対象の単位 (上限 100 万)。規則 4・5 の確認 (§6 V21)
     {"matmul576p", 243},  // スコア対象の単位 (n=576 の 1 片)。行列積 3 回ぶん。max が片の最大時間 (§1.8 (1))
+    // 篩の変種 (上限 100 万)。最内ループの位置だけを 0、16、32、48 バイトずらしたもの。同じビルドの中で、
+    // 位置によって遅いコアの速さが変わるかを見る (§6 V24。docs/PHASE2_PLAN.md P3.5。0.4.0)
+    {"sieve1m@0", 60},
+    {"sieve1m@16", 60},
+    {"sieve1m@32", 60},
+    {"sieve1m@48", 60},
 };
 constexpr size_t kClusterSpecCount = sizeof(kClusterSpecs) / sizeof(kClusterSpecs[0]);
 constexpr int kMeasuresPerCluster = static_cast<int>(kClusterSpecCount) * 2;  // 1T と NT
@@ -49,6 +55,17 @@ std::unique_ptr<TimedKernel> make_cluster_kernel(const std::string& name, double
   warmup = 1;
   if (name == "sieve") return std::make_unique<SieveTimedKernel>(kSieveLimit, kSievePrimeCount);
   if (name == "sieve1m") return std::make_unique<SieveTimedKernel>(kSieveUnitLimit, kSieveUnitPrimeCount);
+  // 変種 (§6 V24)。スコア対象 (sieve1m) は正式なカーネル (kernels::sieve_segmented) で、@0 とは別の関数
+  const struct {
+    const char* name;
+    kernels::SieveFn fn;
+  } variants[] = {{"sieve1m@0", &kernels::sieve_segmented_shift0},
+                  {"sieve1m@16", &kernels::sieve_segmented_shift16},
+                  {"sieve1m@32", &kernels::sieve_segmented_shift32},
+                  {"sieve1m@48", &kernels::sieve_segmented_shift48}};
+  for (const auto& v : variants) {
+    if (name == v.name) return std::make_unique<SieveTimedKernel>(kSieveUnitLimit, kSieveUnitPrimeCount, v.fn);
+  }
   if (name == "matmul128") {
     const int n = 128;
     flops_per_unit = 2.0 * n * n * static_cast<double>(n);

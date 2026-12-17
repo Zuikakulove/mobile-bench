@@ -43,10 +43,13 @@ class TimedKernel {
 inline constexpr std::uint32_t kSieveUnitLimit = 1'000'000;
 inline constexpr std::uint64_t kSieveUnitPrimeCount = 78'498;  // pi(1,000,000)
 
+// 0.4.0 から、1 単位は kernels::sieve_segmented (core/src/kernels/) を呼ぶ。作業領域は prepare で確保する。
+// 診断モードの変種 (docs/DESIGN.md §6 V24) は、fn に kernels::sieve_segmented_shift0〜48 を渡して作る
 class SieveTimedKernel final : public TimedKernel {
  public:
-  explicit SieveTimedKernel(std::uint32_t limit = kSieveUnitLimit, std::uint64_t expected = kSieveUnitPrimeCount)
-      : limit_(limit), expected_(expected) {}
+  explicit SieveTimedKernel(std::uint32_t limit = kSieveUnitLimit, std::uint64_t expected = kSieveUnitPrimeCount,
+                            kernels::SieveFn fn = &kernels::sieve_segmented)
+      : limit_(limit), expected_(expected), fn_(fn) {}
   void prepare(int workers) override;
   void begin(int worker) override;
   void run_unit(int worker) override;
@@ -67,6 +70,7 @@ class SieveTimedKernel final : public TimedKernel {
 
   std::uint32_t limit_;
   std::uint64_t expected_;
+  kernels::SieveFn fn_;
   std::vector<State> state_;
 };
 
@@ -86,14 +90,9 @@ class SieveTimedKernel final : public TimedKernel {
 inline constexpr int kMatmulPieceCount = (kMatmulSize / kMatmulBlock) * (kMatmulSize / kMatmulBlock);
 static_assert(kMatmulSize % kMatmulBlock == 0 && kMatmulPieceCount == 81, "matmul unit is 1/81 of n=576");
 
-// 重み付き総和 sum_ij w_i * C_ij * v_j (matmul_checksum と同じもの) を、行 [i0, i1) だけについて求める。
-// 行の範囲を重ならないように分けて足すと (符号なし 64 ビットの加算)、matmul_checksum の値と一致する
-std::uint64_t matmul_checksum_rows(const double* c, int n, int i0, int i1);
-
-// C の行 [ii, ii + block) に、A の列 [kk, kk + block) と B の行 [kk, kk + block) の積を足し込む。
-// 内側のループは matmul_blocked (cpu_matmul.cpp) と同じ形にしてある。
-// kk を 0 から block ずつ進めて全部実行すると、C のその行は A * B の行になる (C のその行が事前にゼロであること)
-void matmul_piece(const double* a, const double* b, double* c, int n, int block, int ii, int kk);
+// 0.4.0 から、片の計算 (kernels::matmul_piece)、行ブロックのゼロ埋め (kernels::matmul_zero)、照合の和
+// (kernels::matmul_checksum_rows) は core/src/kernels/ の関数を呼ぶ (docs/PHASE2_PLAN.md P3.4)。
+// kk を 0 から block ずつ進めて kernels::matmul_piece を全部実行すると、C のその行は A * B の行になる
 
 class MatmulPieceKernel final : public TimedKernel {
  public:
@@ -140,8 +139,9 @@ class MatmulPieceKernel final : public TimedKernel {
 
 // ---- 浮動小数点: 行列積 1 回 (診断モードの matmul128 用) ---------------------------
 //
-// 1 単位 = n x n の行列積 1 回 (出力全体のゼロ埋め → matmul_blocked → matmul_checksum)。0.2.x の MatmulKernel と
-// 同じ処理で、ビルドの間の比較 (docs/DESIGN.md §6 V24) のために診断モードで使い続ける (docs/PHASE1_PLAN.md P3.13 (2))。
+// 1 単位 = n x n の行列積 1 回 (出力全体のゼロ埋め → 全部の片 → 照合)。0.2.x の MatmulKernel と同じ処理 (ループの順も同じ)
+// を、0.4.0 からは kernels の関数 (matmul_zero、matmul_piece、matmul_checksum_rows) で行う。ビルドの間の比較
+// (docs/DESIGN.md §6 V24) のために診断モードで使い続ける (docs/PHASE1_PLAN.md P3.13 (2)、docs/PHASE2_PLAN.md P3.11)。
 // スコア対象には使わない。1 単位が、そのまま照合 1 回になる。finish は何もしない
 class MatmulWholeKernel final : public TimedKernel {
  public:

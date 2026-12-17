@@ -165,7 +165,8 @@ SuiteResult large_result() {
     c.cpus = cpus;
     c.max_khz = r.topology.max_khz[static_cast<size_t>(cpus.front())];
     c.capacity = r.topology.capacity[static_cast<size_t>(cpus.front())];
-    for (const char* k : {"sieve", "matmul128", "sieve1m", "matmul576p"}) {
+    for (const char* k : {"sieve", "matmul128", "sieve1m", "matmul576p", "sieve1m@0", "sieve1m@16", "sieve1m@32",
+                          "sieve1m@48"}) {
       for (int threads : {1, static_cast<int>(cpus.size())}) {
         ClusterMeasure m;
         m.kernel = k;
@@ -385,6 +386,18 @@ TEST(cluster_measure_supports_score_units) {
   EXPECT_EQ(bad.error, std::string("unknown kernel"));
 }
 
+TEST(cluster_measure_supports_sieve_variants) {
+  // 篩の変種 (§6 V24。0.4.0)。どれも照合が通る (上限 100 万、78,498 個)
+  for (const char* k : {"sieve1m@0", "sieve1m@16", "sieve1m@32", "sieve1m@48"}) {
+    ClusterMeasure v = detail::run_cluster_measure(k, {{}}, 2);
+    EXPECT_TRUE(v.error.empty());
+    EXPECT_EQ(v.kernel, std::string(k));
+    EXPECT_TRUE(v.ms_per_unit > 0);
+    EXPECT_EQ(v.gflops, 0.0);
+  }
+  EXPECT_EQ(detail::run_cluster_measure("sieve1m@8", {{}}, 1).error, std::string("unknown kernel"));
+}
+
 TEST(busy_spin_until_spins_until_deadline) {
   using clock = std::chrono::steady_clock;
   const auto t0 = clock::now();
@@ -469,9 +482,10 @@ TEST(large_summary_includes_interrupt_and_touch_lines) {
 TEST(diagnostics_steps_include_new_measures) {
   detail::DiagnosticsOptions o;
   o.probe_samples = 12;
-  // ブースト 2 + クロック比較 12 + クラスタ 3 x 8 + 掃引 7 x 2 (サイズごとに 1T と MT の 1 回ずつ)
-  EXPECT_EQ(detail::diagnostics_steps(3, o), 2 + 12 + 24 + 14);
-  EXPECT_EQ(detail::diagnostics_steps(0, o), 2 + 12 + 8 + 14);
+  // ブースト 2 + クロック比較 12 + クラスタ 3 x 16 (カーネル 8 個 x 1T と NT。0.4.0 で篩の変種 4 個を足した)
+  // + 掃引 7 x 2 (サイズごとに 1T と MT の 1 回ずつ)
+  EXPECT_EQ(detail::diagnostics_steps(3, o), 2 + 12 + 48 + 14);
+  EXPECT_EQ(detail::diagnostics_steps(0, o), 2 + 12 + 16 + 14);
 }
 
 TEST(matmul_sweep_uses_pieces_and_windows) {

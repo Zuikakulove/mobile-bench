@@ -1,7 +1,5 @@
 #include "timed_kernels.h"
 
-#include <algorithm>
-#include <cstring>
 #include <stdexcept>
 
 #include "../do_not_optimize.h"
@@ -11,17 +9,9 @@ namespace mb::detail {
 // ---- 篩 ----------------------------------------------------------------------
 
 void SieveTimedKernel::prepare(int workers) {
-  // limit の平方根 (切り捨て。0.2.x の SieveKernel::prepare と同じ値)。計測の外なので単純に求める
-  std::uint32_t root = 0;
-  while (static_cast<std::uint64_t>(root + 1) * (root + 1) <= limit_) ++root;
+  // 作業領域は計測の外で確保する。引数の検査 (上限が 2^31 以下) もここで行う (カーネルは例外を投げない)
   state_ = std::vector<State>(static_cast<size_t>(workers));
-  for (auto& s : state_) {
-    s.scratch.segment.assign(kSieveSegmentBytes, 0);
-    // 計測中の再確保を避けるため予め確保しておく (0.2.x の SieveKernel::prepare と同じ大きさ)
-    s.scratch.small.reserve(static_cast<size_t>(root) + 2);
-    s.scratch.primes.reserve(static_cast<size_t>(root) + 2);
-    s.scratch.next.reserve(static_cast<size_t>(root) + 2);
-  }
+  for (auto& s : state_) prepare_sieve_scratch(limit_, kSieveSegmentBytes, s.scratch);
 }
 
 void SieveTimedKernel::begin(int worker) {
@@ -34,7 +24,9 @@ void SieveTimedKernel::begin(int worker) {
 
 void SieveTimedKernel::run_unit(int worker) {
   State& s = state_[static_cast<size_t>(worker)];
-  const std::uint64_t count = count_primes_segmented(limit_, kSieveSegmentBytes, s.scratch);
+  SieveScratch& w = s.scratch;
+  const std::uint64_t count =
+      fn_(limit_, kSieveSegmentBytes, w.segment.data(), w.small.data(), w.primes.data(), w.next.data());
   do_not_optimize(count);
   if (count != expected_ && s.ok) {
     s.ok = false;
@@ -55,39 +47,6 @@ std::uint64_t SieveTimedKernel::observed_checksum(int worker) const {
 }
 
 // ---- 行列積の片 ----------------------------------------------------------------
-
-// matmul_checksum (cpu_matmul.cpp) の行の範囲を限ったもの。
-// 行ごとの和も、行の範囲の和も 2^53 未満の整数なので、範囲ごとの値を整数で足すと全体の値になる
-std::uint64_t matmul_checksum_rows(const double* c, int n, int i0, int i1) {
-  double sum = 0.0;
-  for (int i = i0; i < i1; ++i) {
-    double row = 0.0;
-    const double* c_row = c + static_cast<size_t>(i) * n;
-    for (int j = 0; j < n; ++j) row += c_row[j] * col_weight(j);
-    sum += row * row_weight(i);
-  }
-  return static_cast<std::uint64_t>(static_cast<std::int64_t>(sum));
-}
-
-// 内側の 4 重ループ (jj、i、k、j) は matmul_blocked と同じ形。入口の launder と出口の clobber_memory も同じ
-void matmul_piece(const double* a, const double* b, double* c, int n, int block, int ii, int kk) {
-  launder(n);
-  const int i_end = std::min(ii + block, n);
-  const int k_end = std::min(kk + block, n);
-  for (int jj = 0; jj < n; jj += block) {
-    const int j_end = std::min(jj + block, n);
-    for (int i = ii; i < i_end; ++i) {
-      double* c_row = c + static_cast<size_t>(i) * n;
-      const double* a_row = a + static_cast<size_t>(i) * n;
-      for (int k = kk; k < k_end; ++k) {
-        const double aik = a_row[k];
-        const double* b_row = b + static_cast<size_t>(k) * n;
-        for (int j = jj; j < j_end; ++j) c_row[j] += aik * b_row[j];
-      }
-    }
-  }
-  clobber_memory();
-}
 
 void MatmulPieceKernel::prepare(int workers) {
   if (n_ <= 0 || n_ % kMatmulBlock != 0) throw std::invalid_argument("matmul piece size must be a multiple of the block");
@@ -121,11 +80,11 @@ void MatmulPieceKernel::run_unit(int worker) {
   const int kk = bk * kMatmulBlock;
   double* c = s.c.data();
   if (bk == 0) {  // この行ブロックの最初の片
-    std::memset(c + static_cast<size_t>(ii) * n_, 0, static_cast<size_t>(kMatmulBlock) * n_ * sizeof(double));
+    kernels::matmul_zero(c + static_cast<size_t>(ii) * n_, static_cast<std::int64_t>(kMatmulBlock) * n_);
   }
-  matmul_piece(a_.data(), b_.data(), c, n_, kMatmulBlock, ii, kk);
+  kernels::matmul_piece(a_.data(), b_.data(), c, n_, kMatmulBlock, ii, kk);
   if (bk == blocks_ - 1) {  // この行ブロックの最後の片
-    s.acc += matmul_checksum_rows(c, n_, ii, ii + kMatmulBlock);
+    s.acc += kernels::matmul_checksum_rows(c, n_, ii, ii + kMatmulBlock);
   }
   if (++s.piece == pieces_) {  // 行列積 1 回が完成した
     const std::uint64_t checksum = s.acc;
@@ -164,6 +123,7 @@ void MatmulPieceKernel::release() {
 // ---- 行列積 1 回 (診断) ----------------------------------------------------------
 
 void MatmulWholeKernel::prepare(int workers) {
+  if (n_ <= 0 || n_ % kMatmulBlock != 0) throw std::invalid_argument("matmul size must be a multiple of the block");
   const size_t elems = static_cast<size_t>(n_) * n_;
   a_.assign(elems, 0.0);
   b_.assign(elems, 0.0);
@@ -181,12 +141,16 @@ void MatmulWholeKernel::begin(int worker) {
   s.first_bad = 0;
 }
 
-// 0.2.x の MatmulKernel::run_unit と同じ処理 (全体のゼロ埋め → matmul_blocked → matmul_checksum)
+// 0.2.x の MatmulKernel::run_unit と同じ処理 (全体のゼロ埋め → 行列積 → 照合)。ループの順 (ii、kk、jj、i、k、j) も
+// 0.2.x の matmul_blocked と同じ。0.4.0 から kernels の関数で行う
 void MatmulWholeKernel::run_unit(int worker) {
   State& s = state_[static_cast<size_t>(worker)];
-  std::memset(s.c.data(), 0, s.c.size() * sizeof(double));
-  matmul_blocked(a_.data(), b_.data(), s.c.data(), n_, kMatmulBlock);
-  const std::uint64_t checksum = matmul_checksum(s.c.data(), n_);
+  double* c = s.c.data();
+  kernels::matmul_zero(c, static_cast<std::int64_t>(s.c.size()));
+  for (int ii = 0; ii < n_; ii += kMatmulBlock) {
+    for (int kk = 0; kk < n_; kk += kMatmulBlock) kernels::matmul_piece(a_.data(), b_.data(), c, n_, kMatmulBlock, ii, kk);
+  }
+  const std::uint64_t checksum = kernels::matmul_checksum_rows(c, n_, 0, n_);
   do_not_optimize(checksum);
   if (checksum != expected_ && s.ok) {
     s.ok = false;

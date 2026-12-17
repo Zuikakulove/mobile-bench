@@ -31,6 +31,8 @@ add_library(mobilebench_core STATIC
   src/stats.cpp
   src/summary.cpp
   src/worker_pool.cpp
+  src/kernels/matmul_kernel.cpp
+  src/kernels/sieve_kernel.cpp
   src/tests/cpu_matmul.cpp
   src/tests/cpu_sieve.cpp
   src/tests/timed_kernels.cpp

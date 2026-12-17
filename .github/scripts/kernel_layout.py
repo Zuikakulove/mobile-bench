@@ -13,6 +13,12 @@
     逆アセンブル(4096 の余りは docs/PHASE2_PLAN.md P3.5 の位置の固定を確かめるため。0.3.0 では揃えていない)
   - --apk: APK に入っている .so と、.text の中身・アドレスが同じか
   - --compare-apk / --compare-so: 別のビルド(実機で使った APK など)の .so と、ファイル全体と .text が同じか
+  - --check(0.4.0。docs/PHASE2_PLAN.md P3.5、P3.6 の PR-F): 次を確かめ、満たさなければ終了コード 1
+      (1) カーネルの関数の先頭が 4096 バイト境界にある(kernel_attrs.h の MB_KERNEL_FN が効いた)
+      (2) カーネルの関数から外への呼び出しがない(bl、blr、br と、関数の外へ飛ぶ b。memset などを呼んでいない)
+      (3) 篩の変種(sieve_segmented_shift0〜48)は、ループ(後ろ向きの分岐の飛び先から分岐まで)の位置が、関数の先頭から
+          数えて正式な関数(sieve_segmented)の N バイト後ろにあり、どのループも中身の命令の並びが同じ(位置だけがずれた)
+      (4) 読み込み区画(PT_LOAD)の境界が、すべて 16 KiB 以上(android/app/src/main/cpp/CMakeLists.txt のリンクの指定。L14)
 
 使い方:
   python3 -I kernel_layout.py --search-dir android/app/build/intermediates --apk app-debug.apk \\
@@ -33,18 +39,18 @@ import sys
 import tempfile
 import zipfile
 
-# 位置を出すカーネルの関数。後の PR で足すときは、ここに名前の一部を足す
+# 位置を出すカーネルの関数 (名前の一部)。0.4.0 から core/src/kernels/ の関数 (docs/PHASE2_PLAN.md P3.2)。
+# 0.3.x の関数 (count_primes_segmented、matmul_blocked、matmul_piece、MatmulPieceKernel::run_unit) の位置を見るときは、
+# 0.3.x のコミットの kernel_layout.py を使う。後の PR で足すときは、ここに名前の一部を足す
 KERNEL_PATTERNS = [
-    "count_primes_segmented",
-    "matmul_blocked",
-    # 固定時間方式の行列積の片 (docs/PHASE1_PLAN.md P3.4)。スコア対象の手順が使い始める (0.3.0) までは、
-    # アプリのどこからも参照されない。その間は、.so の一覧に出なくても誤りではない。
-    # matmul_piece は、コンパイラによって呼び出し元の MatmulPieceKernel::run_unit に展開される
-    # (手元の clang 18.1.3 の x86_64 では展開され、GCC 13.3.0 では展開されなかった)。
-    # 展開されると、実行されるループは run_unit の中にあるので、両方の位置を出す
-    "matmul_piece",
-    "MatmulPieceKernel::run_unit",
+    "mb::kernels::sieve_segmented",  # 正式な篩と、診断の変種 sieve_segmented_shift0〜48
+    "mb::kernels::matmul_zero",
+    "mb::kernels::matmul_piece",
+    "mb::kernels::matmul_checksum_rows",
 ]
+# 篩の変種の名前 (デマングル後) と、ずらしたバイト数
+VARIANT_RE = re.compile(r"mb::kernels::sieve_segmented_shift(\d+)\(")
+OFFICIAL_SIEVE = "mb::kernels::sieve_segmented("
 
 SO_NAME = "libmobilebench_jni.so"
 ABI = "arm64-v8a"
@@ -60,6 +66,21 @@ BRANCH_RE = re.compile(r"^\s*([0-9a-f]+):\s+(b|b\.\w+|bc\.\w+|cbz|cbnz|tbz|tbnz)
 CALL_RE = re.compile(r"^\s*([0-9a-f]+):\s+(bl|b)\s+(?:0x)?([0-9a-f]+)\b(?: <([^>+]+)(?:\+0x[0-9a-f]+)?>)?")
 FUNC_RE = re.compile(r"^([0-9a-f]{8,}) <(.*)>:$")
 TARGET_RE = re.compile(r"(?:0x)?([0-9a-f]+) <")
+# 外への呼び出しになりうる命令 (--check の (2))。b は飛び先が関数の外のときだけ
+INSN_RE = re.compile(r"^\s*([0-9a-f]+):\s+(\S+)(?:\s+(.*))?$")
+CALL_MNEMONICS = {"bl", "blr", "br", "blraa", "blrab", "blraaz", "blrabz", "braa", "brab", "braaz", "brabz"}
+
+
+def insn_shape(line):
+    """命令の行 -> (命令の名前, 飛び先のアドレスと注記を除いたオペランド)。変種と正式な関数を比べるのに使う。"""
+    m = INSN_RE.match(line)
+    if not m:
+        return None
+    ops = re.sub(r"\s+<.*>\s*$", "", m.group(3) or "")
+    ops = re.sub(r"//.*$", "", ops).strip()
+    if m.group(2) in ("b", "cbz", "cbnz", "tbz", "tbnz") or m.group(2).startswith("b."):
+        ops = re.sub(r"(?:0x)?[0-9a-f]+$", "label", ops)
+    return (m.group(2), ops)
 
 
 class ElfInfo:
@@ -188,6 +209,72 @@ def parse_disassembly(text):
     return funcs
 
 
+def run_checks(elf, syms, full):
+    """--check の (1)〜(4)。満たさないものの説明の一覧を返す。"""
+    problems = []
+    bodies = {}
+    for addr, size, name in syms:
+        insns = [(a, ln) for a, ln in full.get(addr, []) if addr <= a < addr + size]
+        bodies[name] = (addr, insns)
+        if addr % PAGE:
+            problems.append(f"{name}: 先頭 0x{addr:x} が 4096 バイト境界にない (mod {PAGE} = {addr % PAGE})")
+        for a, ln in insns:
+            m = INSN_RE.match(ln)
+            if not m:
+                continue
+            mnem = m.group(2)
+            if mnem in CALL_MNEMONICS:
+                problems.append(f"{name}: 外への呼び出しがある: {ln.strip()}")
+            elif mnem == "b":
+                t = TARGET_RE.search(m.group(3) or "")
+                if t and not (addr <= int(t.group(1), 16) < addr + size):
+                    problems.append(f"{name}: 関数の外へ飛ぶ b がある: {ln.strip()}")
+    if not syms:
+        problems.append("カーネルの関数が見つからない")
+    official = next(((n, b) for n, b in bodies.items() if n.startswith(OFFICIAL_SIEVE)), None)
+    variants = [(int(VARIANT_RE.search(n).group(1)), n, b) for n, b in bodies.items() if VARIANT_RE.search(n)]
+    if official is None:
+        problems.append("正式な篩 (sieve_segmented) が見つからない")
+    if sorted(v[0] for v in variants) != [0, 16, 32, 48]:
+        problems.append(f"篩の変種が 0、16、32、48 の 4 つでない: {sorted(v[0] for v in variants)}")
+    if official is not None:
+        o_addr, o_insns = official[1]
+        o_shape = [insn_shape(ln) for _, ln in o_insns]
+        o_loops = loop_offsets(o_addr, o_insns)
+        for pad, name, (v_addr, v_insns) in sorted(variants):
+            v_shape = [insn_shape(ln) for _, ln in v_insns]
+            nops = sum(1 for x in v_shape if x and x[0] == "nop")
+            v_loops = loop_offsets(v_addr, v_insns)
+            shifted = v_loops == [(t + pad, b + pad) for t, b in o_loops]
+            # ループの中身 (飛び先から分岐まで) の命令の並びが、正式な関数と同じか。関数の入口 (ループの外) の命令の順は、
+            # nop の asm の前後で並べ替えられることがあるので比べない
+            def body(start, insns, lo, hi):
+                return [insn_shape(ln) for a, ln in insns if start + lo <= a <= start + hi]
+            same_loops = shifted and all(body(o_addr, o_insns, t, b) == body(v_addr, v_insns, t + pad, b + pad)
+                                         for t, b in o_loops)
+            if not same_loops or nops * 4 != pad:
+                problems.append(f"{name}: nop {nops} 個、ループの位置 {'正式 + ' + str(pad) if shifted else '正式 + ' + str(pad) + ' でない'}、"
+                                f"ループの中身 {'同じ' if same_loops else '違う'} (正式 {o_loops[:3]}…、変種 {v_loops[:3]}…)")
+    for seg in elf.load_segments():
+        if seg["align"] < PAGE_16K:
+            problems.append(f"PT_LOAD (vaddr 0x{seg['vaddr']:x}) の Align 0x{seg['align']:x} が 16 KiB 未満")
+    return problems
+
+
+def loop_offsets(start, insns):
+    """関数の中の後ろ向きの分岐の (飛び先, 分岐の位置) を、関数の先頭からのバイト数で返す。"""
+    end = insns[-1][0] if insns else start
+    out = []
+    for a, ln in insns:
+        m = BRANCH_RE.match(ln)
+        if not m:
+            continue
+        t = TARGET_RE.search(m.group(3))
+        if t and start <= int(t.group(1), 16) <= a <= end:
+            out.append((int(t.group(1), 16) - start, a - start))
+    return sorted(out)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     src = ap.add_mutually_exclusive_group(required=True)
@@ -201,6 +288,8 @@ def main():
     ap.add_argument("--label", default="このビルド")
     ap.add_argument("--out", required=True)
     ap.add_argument("--allow-mismatch", action="store_true", help="比べる対象と違っても終了コードを 0 にする")
+    ap.add_argument("--check", action="store_true",
+                    help="0.4.0 の検査 (4096 バイト境界、外への呼び出しなし、変種の位置、16 KiB の境界) を行う")
     args = ap.parse_args()
 
     nm = os.path.join(args.tools_dir, "llvm-nm") if args.tools_dir else "llvm-nm"
@@ -309,6 +398,12 @@ def main():
         if not calls:
             out.append("    (この .so の中に、この関数の先頭や PLT へ飛ぶ bl / b はない。関数ポインタでの呼び出しは数えていない)")
     out.append("")
+    if args.check:
+        out.append("-- 検査 (--check。docs/PHASE2_PLAN.md P3.5、P3.6 の PR-F)")
+        problems = run_checks(elf, syms, full)
+        out += [f"  NG: {p}" for p in problems] or ["  OK: 4096 バイト境界、外への呼び出しなし、変種の位置、16 KiB の境界"]
+        mismatches += problems
+        out.append("")
     out.append("-- 逆アセンブル")
     for addr, size, name in syms:
         out.append(f"0x{addr:x} <{name}>:")

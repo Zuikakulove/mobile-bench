@@ -89,7 +89,9 @@ jobs:
         run: python3 .github/scripts/check_android_flags.py
 
       - name: Kernel layout (arm64-v8a)
-        # カーネルの関数とループの位置を残す (docs/DESIGN.md §6 C8)。APK に入る .so と .text が同じことも確かめる
+        # カーネルの関数とループの位置を残す (docs/DESIGN.md §6 C8)。APK に入る .so と .text が同じことも確かめる。
+        # --check (0.4.0): カーネルの関数が 4096 バイト境界にある、外への呼び出しがない、篩の変種は位置だけがずれている、
+        # PT_LOAD の境界が 16 KiB 以上 (docs/PHASE2_PLAN.md P3.5、L14)。満たさなければ失敗する
         working-directory: .
         run: |
           mkdir -p android/dist-layout
@@ -98,9 +100,10 @@ jobs:
             --apk android/app/build/outputs/apk/debug/app-debug.apk \
             --tools-dir "${ANDROID_HOME}/ndk/${NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin" \
             --label "Android run ${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})" \
-            --out android/dist-layout/kernel-layout-b${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}.txt
+            --out android/dist-layout/kernel-layout-b${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}.txt --check
 
       - uses: actions/upload-artifact@v4
+        if: always()  # 位置の検査で失敗しても、調べるために残す
         with:
           name: kernel-layout
           path: android/dist-layout/*.txt

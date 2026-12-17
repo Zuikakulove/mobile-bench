@@ -7,6 +7,8 @@ name: Kernel layout (build 12 / 15)
 # 実機で使った APK の成果物は期限で消える (build 12 は 2026-12-11、build 15 は 2026-12-15。UTC)。
 # 期限で消えたので、push では動かさない (2026-12-16。docs/PHASE2_PLAN.md の PR-E。比較の結果は
 # docs/measurements/2026-11-17-kernel-layout/ にある)。手動で動かすと、成果物のダウンロードで失敗する。
+# 0.4.0 (PR-F) で kernel_layout.py の KERNEL_PATTERNS を新しいカーネルの名前に替えたので、0.2.x のビルドを調べ直すときは、
+# 0.3.x のコミット (例: 417f8f1) の kernel_layout.py を使う。
 on:
   workflow_dispatch:
 

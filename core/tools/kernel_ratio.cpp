@@ -1,16 +1,19 @@
 // コンパイラの間の速度比を測る、CI 用の小さな計測 (docs/DESIGN.md §4-Q2 の検証 3、§6 C3。docs/PHASE2_PLAN.md P3.6 の 3)。
 //
-// アプリには入らない。カーネルのソース (core/src/tests/ の cpu_sieve.cpp、cpu_matmul.cpp、timed_kernels.cpp) を
+// アプリには入らない。カーネルのソース (core/src/kernels/ と、それを呼ぶ core/src/tests/ の cpu_sieve.cpp、cpu_matmul.cpp、
+// timed_kernels.cpp) を
 // 比べたいコンパイラでコンパイルし、この計測の部分と一緒にリンクした実行ファイルを、コンパイラごとに 1 つ作る。
 // CI (.github/workflows/kernel-compare.yml) が、2 つの実行ファイルを交互に起動し、
 // .github/scripts/run_kernel_ratio.py が 1 単位あたりの時間の中央値の比を出す。
 //
 // 1 回の起動で、篩 (上限 100 万。スコア対象の単位) と行列積の片 (n=576 の 81 等分。スコア対象の単位) を、
 // 1 スレッドで順に測る。どちらも、アプリと同じ形 (ウォームアップ 200 ms のあと、200 ms の窓を 5 つ止めずに続ける。
-// 締切を過ぎたら実行中の単位を完了し、窓ごとに 実時間 ÷ 単位数 を求める) にし、5 つの窓の中央値を出す。
-// スレッドはコアに固定しない。照合が合わなければ、終了コード 1 で終わる。
+// 締切を過ぎたら実行中の単位を完了し、窓ごとに 実時間 ÷ 単位数 を求める) にし、5 つの窓の中央値と最小値を出す
+// (最小値は 0.4.0 で足した。共有のランナーでは、ほかの処理との重なりは時間を延ばす向きにしか働かないため。
+// docs/PHASE2_PLAN.md P7 の PR-F)。スレッドはコアに固定しない。照合が合わなければ、終了コード 1 で終わる。
 //
-// 出力 (1 行): sieve_ns=<篩の 1 単位あたりの ns> matmul_ns=<行列積の片の 1 単位あたりの ns> ok=1
+// 出力 (1 行): sieve_ns=<篩の 1 単位あたりの ns (窓の中央値)> matmul_ns=<行列積の片 (同)>
+//              sieve_min_ns=<篩 (窓の最小値)> matmul_min_ns=<行列積の片 (同)> ok=1
 // 引数: [--window-ms N] [--windows N] [--warmup-ms N] (既定 200、5、200)
 #include <algorithm>
 #include <chrono>
@@ -31,8 +34,13 @@ struct Options {
   int warmup_ms = 200;
 };
 
-// 窓ごとの 1 単位あたりの時間 (ns) の中央値。照合が合わなければ負の値
-double measure(mb::detail::TimedKernel& k, const Options& opt) {
+struct Measured {
+  double median_ns = -1.0;  // 窓の中央値。照合が合わなければ負の値
+  double min_ns = -1.0;     // 窓の最小値
+};
+
+// 窓ごとの 1 単位あたりの時間 (ns) の中央値と最小値
+Measured measure(mb::detail::TimedKernel& k, const Options& opt) {
   constexpr int kMaxWindows = 64;
   double per_unit[kMaxWindows];
   const int windows = std::min(opt.windows, kMaxWindows);
@@ -60,7 +68,12 @@ double measure(mb::detail::TimedKernel& k, const Options& opt) {
   k.release();
   std::sort(per_unit, per_unit + windows);
   const double median = (windows % 2) ? per_unit[windows / 2] : 0.5 * (per_unit[windows / 2 - 1] + per_unit[windows / 2]);
-  return ok ? median : -1.0;
+  Measured m;
+  if (ok) {
+    m.median_ns = median;
+    m.min_ns = per_unit[0];
+  }
+  return m;
 }
 
 int parse_int(const char* s) { return static_cast<int>(std::strtol(s, nullptr, 10)); }
@@ -87,9 +100,10 @@ int main(int argc, char** argv) {
   }
   auto sieve = std::make_unique<mb::detail::SieveTimedKernel>();
   auto matmul = std::make_unique<mb::detail::MatmulPieceKernel>();
-  const double sieve_ns = measure(*sieve, opt);
-  const double matmul_ns = measure(*matmul, opt);
-  const bool ok = sieve_ns > 0 && matmul_ns > 0;
-  std::printf("sieve_ns=%.1f matmul_ns=%.1f ok=%d\n", sieve_ns, matmul_ns, ok ? 1 : 0);
+  const Measured s = measure(*sieve, opt);
+  const Measured m = measure(*matmul, opt);
+  const bool ok = s.median_ns > 0 && m.median_ns > 0;
+  std::printf("sieve_ns=%.1f matmul_ns=%.1f sieve_min_ns=%.1f matmul_min_ns=%.1f ok=%d\n", s.median_ns, m.median_ns,
+              s.min_ns, m.min_ns, ok ? 1 : 0);
   return ok ? 0 : 1;
 }

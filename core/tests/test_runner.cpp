@@ -529,7 +529,7 @@ TEST(default_suite_threads) {
 
 TEST(build_info_reports_optimized_profile) {
   BuildInfo b = current_build_info();
-  EXPECT_EQ(b.flags_profile, 1);
+  EXPECT_EQ(b.flags_profile, 2);
   EXPECT_TRUE(b.optimized);
   EXPECT_TRUE(!b.os.empty());
   EXPECT_TRUE(logical_core_count() >= 1);

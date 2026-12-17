@@ -10,7 +10,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.3.0"
+    MARKETING_VERSION: "0.4.0"
     CURRENT_PROJECT_VERSION: "1"
 
 targets:
@@ -38,16 +38,23 @@ targets:
           - $(SRCROOT)/../core/src
         CLANG_CXX_LANGUAGE_STANDARD: c++17
         CLANG_CXX_LIBRARY: libc++
-        # ---- core のコンパイルフラグ (フラグプロファイル 1) ----------------------
+        # ---- core のコンパイルフラグ (フラグプロファイル 2) ----------------------
         # core/cmake/MobileBenchFlags.cmake (Android/Linux) と必ず揃えること。
         # Debug / Release どちらの構成でも -O2 にする。
         GCC_OPTIMIZATION_LEVEL: "2"
         OTHER_CFLAGS:
           - $(inherited)
           - -ffp-contract=on
+        # AArch64 (arm64) だけ: 対象 CPU を Android と同じ generic にそろえ (既定は apple-a7)、Cortex-A53 の不具合対策を
+        # Android (NDK の clang の既定) と同じく入れる。シミュレータ向けの x86_64 には付けない (コンパイルできない)
+        "OTHER_CFLAGS[arch=arm64]":
+          - $(inherited)
+          - -ffp-contract=on
+          - -mcpu=generic
+          - -mfix-cortex-a53-835769
         GCC_PREPROCESSOR_DEFINITIONS:
           - $(inherited)
-          - MB_FLAGS_PROFILE=1
+          - MB_FLAGS_PROFILE=2
         # ---------------------------------------------------------------------
         # 署名は CI のシミュレータビルドでは無効化する (xcodebuild 側で指定)
         CODE_SIGN_STYLE: Automatic

@@ -350,7 +350,8 @@ std::vector<SummaryBlock> summary_blocks(const SuiteResult& r) {
     SummaryBlock b;
     if (ci == 0) {
       b.push_back("  cluster: kernel threads ms/unit max(longest unit) @GHz(load) = Mcycles/unit | matmul: GF, "
-                  "flops/cycle/thread (sieve: limit 40M, sieve1m: limit 1M, matmul128: n=128, matmul576p: 1/81 of n=576)");
+                  "flops/cycle/thread (sieve: limit 40M, sieve1m: limit 1M, sieve1m@N: sieve1m with the loop shifted by N bytes, "
+                  "matmul128: n=128, matmul576p: 1/81 of n=576)");
     }
     b.push_back("  cpu" + cpu_ranges(c.cpus) + " max" +
                 (c.max_khz > 0 ? std::to_string(c.max_khz / 1000) : std::string("?")) + " cap" +

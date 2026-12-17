@@ -30,7 +30,7 @@ MB_ALWAYS_INLINE uint32_t isqrt32(uint32_t v) {
 
 MB_ALWAYS_INLINE MB_NO_BUILTIN uint64_t sieve_body(uint64_t n, uint64_t seg_len, uint64_t* seg_words, uint8_t* small,
                                                    uint32_t* primes, uint32_t* next) {
-  if (n <= 2) return 0;
+  if (n <= 2 || seg_len == 0) return 0;  // seg_len == 0 は呼び出し側が除いている (区間の長さが 1 以上であることを明示する)
   // 添字と数は、すべて 64 ビットで持つ (引数も 64 ビットで受け取る)。32 ビットと 64 ビットが混じると、切り詰めや拡張の
   // 命令 (ubfx と lsr、uxtw の付け方、mov w, w の位置) の選び方がコンパイラの版で変わった。素数の表 (primes、next) は
   // 添字ではなくポインタを進めて読み書きする (添字にすると、アドレスの作り方 (lsl と ldr か、ldr の lsl か) が変わった)。
@@ -77,8 +77,15 @@ MB_ALWAYS_INLINE MB_NO_BUILTIN uint64_t sieve_body(uint64_t n, uint64_t seg_len,
       for (; off < len; off += p) seg[off] = 0;
       *np = static_cast<uint32_t>(off - len);
     }
+    // 数え上げ。len >= 1 (rest != 0、seg_len != 0) なので、後ろで判定するループにする。前で判定する for にすると、
+    // 回数を max(len, 1) にする命令を NDK の clang 18 だけが足した (len >= 1 を見抜くかどうかがコンパイラの版で違う。
+    // 0.4.0 の C2 を関数全体に広げたときの差。docs/PHASE2_PLAN.md P7 の PR-F)
+    const uint8_t* q = seg;
+    uint64_t left = len;
     MB_LOOP_SCALAR
-    for (uint64_t j = 0; j < len; ++j) count += seg[j];
+    do {
+      count += *q++;
+    } while (--left != 0);
     rest -= len;
   }
   // 0 と 1 は素数ではない。消し込みは p * p (4 以上) から始まるので、0 と 1 は消されずに 1 のまま数えられている。

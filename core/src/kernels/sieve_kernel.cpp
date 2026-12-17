@@ -60,8 +60,11 @@ MB_ALWAYS_INLINE MB_NO_BUILTIN uint64_t sieve_body(uint64_t n, uint64_t seg_len,
   //    docs/PHASE2_PLAN.md P7 の PR-F)
   uint8_t* seg = reinterpret_cast<uint8_t*>(seg_words);
   uint64_t count = 0;
+  // n >= 3 なので、少なくとも 1 区間はある。後ろで判定するループにする (前で判定すると、入口の判定を NDK の clang 18
+  // だけが残した。docs/PHASE2_PLAN.md P7 の PR-F)
+  uint64_t rest = n;
   MB_LOOP_SCALAR
-  for (uint64_t rest = n; rest != 0;) {
+  do {
     const uint64_t len = rest < seg_len ? rest : seg_len;
     // 8 バイト単位に切り上げて書く (作業領域は (segment_bytes + 7) / 8 語あるので、はみ出さない)。len より後ろの
     // バイトは、消し込みも数え上げもしない
@@ -87,7 +90,7 @@ MB_ALWAYS_INLINE MB_NO_BUILTIN uint64_t sieve_body(uint64_t n, uint64_t seg_len,
       count += *q++;
     } while (--left != 0);
     rest -= len;
-  }
+  } while (rest != 0);
   // 0 と 1 は素数ではない。消し込みは p * p (4 以上) から始まるので、0 と 1 は消されずに 1 のまま数えられている。
   // limit > 2 なので、どちらも [0, limit) に入る。区間の中で消すと、分岐の並べ方がコンパイラの版で変わった
   // (0.4.0 の C2。docs/PHASE2_PLAN.md P7) ので、最後に 2 を引く

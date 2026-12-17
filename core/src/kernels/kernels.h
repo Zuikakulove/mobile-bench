@@ -19,24 +19,25 @@ namespace mb::kernels {
 uint32_t sieve_root(uint32_t limit);
 
 // [0, limit) の素数の個数を区間篩で数える。1 回が、そのまま 1 単位 (平方根以下の素数を求める部分も含む)。
-// 条件 (呼び出し側が確かめる): limit <= 2^31、segment_bytes > 0。
+// 条件 (呼び出し側が確かめる): limit <= 2^31、0 < segment_bytes < 2^32。引数は 64 ビットで受け取る (関数の中で
+// 32 ビットから広げる命令を置かないため。docs/PHASE2_PLAN.md P7 の PR-F)。
 // 作業領域: seg_words は (segment_bytes + 7) / 8 個、small は sieve_root(limit) + 1 バイト、
 //           primes と next は sieve_root(limit) + 1 個 (limit <= 2 のときは使わない)
-uint64_t sieve_segmented(uint32_t limit, uint32_t segment_bytes, uint64_t* seg_words, uint8_t* small, uint32_t* primes,
+uint64_t sieve_segmented(uint64_t limit, uint64_t segment_bytes, uint64_t* seg_words, uint8_t* small, uint32_t* primes,
                          uint32_t* next);
 
 // 診断モードの変種 (docs/DESIGN.md §6 V24。P3.5)。sieve_segmented と同じ本体で、関数の先頭 (4096 バイト境界) の直後に
 // nop を 0、16、32、48 バイトぶん置き、最内ループの位置だけをずらす。スコア対象には使わない
-uint64_t sieve_segmented_shift0(uint32_t limit, uint32_t segment_bytes, uint64_t* seg_words, uint8_t* small,
+uint64_t sieve_segmented_shift0(uint64_t limit, uint64_t segment_bytes, uint64_t* seg_words, uint8_t* small,
                                 uint32_t* primes, uint32_t* next);
-uint64_t sieve_segmented_shift16(uint32_t limit, uint32_t segment_bytes, uint64_t* seg_words, uint8_t* small,
+uint64_t sieve_segmented_shift16(uint64_t limit, uint64_t segment_bytes, uint64_t* seg_words, uint8_t* small,
                                  uint32_t* primes, uint32_t* next);
-uint64_t sieve_segmented_shift32(uint32_t limit, uint32_t segment_bytes, uint64_t* seg_words, uint8_t* small,
+uint64_t sieve_segmented_shift32(uint64_t limit, uint64_t segment_bytes, uint64_t* seg_words, uint8_t* small,
                                  uint32_t* primes, uint32_t* next);
-uint64_t sieve_segmented_shift48(uint32_t limit, uint32_t segment_bytes, uint64_t* seg_words, uint8_t* small,
+uint64_t sieve_segmented_shift48(uint64_t limit, uint64_t segment_bytes, uint64_t* seg_words, uint8_t* small,
                                  uint32_t* primes, uint32_t* next);
 
-using SieveFn = uint64_t (*)(uint32_t, uint32_t, uint64_t*, uint8_t*, uint32_t*, uint32_t*);
+using SieveFn = uint64_t (*)(uint64_t, uint64_t, uint64_t*, uint8_t*, uint32_t*, uint32_t*);
 
 // ---- 行列積 (double) --------------------------------------------------------------
 

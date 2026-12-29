@@ -226,9 +226,11 @@ std::vector<SummaryBlock> summary_blocks(const SuiteResult& r) {
                 (r.valid ? "yes" : "no") + (r.cancelled ? " CANCELLED" : "") +
                 (r.interrupted ? " INTERRUPTED(" + r.interruption + ")" : "") +
                 " cores=" + std::to_string(r.logical_cores) + " diag=" + (r.diagnostics_enabled ? "yes" : "no"));
-    // 開始のタッチ直後のクロック -> 開始待ち -> 基準クロック (docs/DESIGN.md §5.5)、確かめ直しの合計、事前負荷
+    // 開始のタッチ直後のクロック -> 開始待ち -> 基準クロック (docs/DESIGN.md §5.5)、確かめ直しの合計、事前負荷。
+    // クロックは、テストの見出しの chk も含めて、ワーカーごとの推定値の最大 (v0.4.0〜)。mean は記録だけの平均
     b.push_back("clock touch " + fixed(r.start_touch_ghz, 2) + "GHz -> wait " + std::to_string(r.start_wait_ms) +
-                "ms -> baseline " + fixed(r.baseline_ghz, 2) + "GHz(all-core) | recheck used " +
+                "ms -> baseline " + fixed(r.baseline_ghz, 2) + "GHz(max-worker, mean " +
+                fixed(r.baseline_mean_ghz, 2) + ") | recheck used " +
                 std::to_string(r.recheck.used_ms) + "/" + std::to_string(r.recheck.budget_ms) + "ms | precondition " +
                 std::to_string(r.precondition.ms) + "ms -> " + fixed(r.precondition.ghz, 2) + "GHz" +
                 (r.precondition.settled ? " settled" : " not-settled"));
@@ -312,13 +314,15 @@ std::vector<SummaryBlock> summary_blocks(const SuiteResult& r) {
     blocks.push_back(std::move(b));
   }
 
-  // ---- 診断: 状態を確かめるクロックの、現行の値と候補 (a)(b) (§6 V22、docs/PHASE1_PLAN.md P3.13 (1))
+  // ---- 診断: 状態を確かめるクロックの求め方の比較 (§6 V22、docs/PHASE1_PLAN.md P3.13 (1))。
+  // current は平均 (v0.3.x までの判定の値)、(a) はその最大 (v0.4.0 からの判定の値)、(b) は inload
   {
     const auto& cp = d.clock_probe;
     SummaryBlock b;
     b.push_back("  probe rest " + std::to_string(cp.rest_ms) + "ms load " + std::to_string(cp.load_ms) +
-                "ms workers " + std::to_string(cp.workers) + " | current = mean of per-worker estimate after load,"
-                " inload = mean of per-worker estimate at " + std::to_string(cp.inload_at_ms) +
+                "ms workers " + std::to_string(cp.workers) +
+                " | current = mean of per-worker estimate after load (record only), (a) current-max = max of the same"
+                " (used for checks), inload = mean of per-worker estimate at " + std::to_string(cp.inload_at_ms) +
                 "ms while all workers keep loading (GHz, per-worker min-max)");
     std::vector<double> cur, cur_max, inl, inl_max;
     for (const auto& s : cp.samples) {

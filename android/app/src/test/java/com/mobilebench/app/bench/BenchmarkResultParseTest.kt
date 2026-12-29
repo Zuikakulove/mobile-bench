@@ -30,7 +30,7 @@ class BenchmarkResultParseTest {
 
         // schema 7 で足したキー。パーサは省略時の値で読むので、キーがあること自体も確かめる
         val root = JSONObject(json)
-        assertEquals("schema_version", 8, root.getInt("schema_version"))
+        assertEquals("schema_version", 9, root.getInt("schema_version"))
         for (key in listOf("interrupted", "interruption", "input")) {
             assertTrue("$key is missing", root.has(key))
         }
@@ -57,5 +57,15 @@ class BenchmarkResultParseTest {
         for (key in listOf("median_ns", "runs_ns", "run_details", "reference_ns")) {
             assertFalse("tests[0].$key should be gone in schema 8", tj.has(key))
         }
+
+        // schema 9: 状態の判定のクロックの求め方と、判定に使わない平均の値
+        assertEquals("config.check_clock", "worker_max", result.checkClock)
+        assertEquals("check_mean_ghz has one value per check", t.checkGhz.size, t.checkMeanGhz.size)
+        val config = root.getJSONObject("config")
+        for (key in listOf("start_touch_mean_ghz", "baseline_mean_ghz")) {
+            assertTrue("config.$key is missing", config.has(key))
+        }
+        assertTrue("config.precondition.mean_ghz is missing", config.getJSONObject("precondition").has("mean_ghz"))
+        assertTrue("tests[0].check_mean_ghz is missing", tj.has("check_mean_ghz"))
     }
 }

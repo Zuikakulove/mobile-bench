@@ -72,6 +72,7 @@ SuiteResult large_result() {
   r.start_touch_ghz = 3.5;
   r.start_wait_ms = 10000;
   r.baseline_ghz = 2.4;
+  r.baseline_mean_ghz = 2.26;
   r.recheck = {2, 3000, 30000, 30000, true};
   r.logical_cores = kCores;
   r.diagnostics_enabled = true;
@@ -105,6 +106,7 @@ SuiteResult large_result() {
       t.recheck_budget_exhausted = i == 5;
       t.recovery_ghz = 2.2;
       if (peak) t.check_ghz = {2.11, 2.12, 2.13};
+      if (peak) t.check_mean_ghz = {1.91, 1.92, 1.93};  // 要約には出さない (JSON だけ)
       t.touches = 99;
       t.valid = true;
       t.conditions_before = base;
@@ -132,6 +134,7 @@ SuiteResult large_result() {
         rec.adopted = a == 2;
         rec.wait_ms = t.wait_ms;
         rec.check_ghz = t.check_ghz;
+        rec.check_mean_ghz = t.check_mean_ghz;
         rec.recovered = t.recovered;
         rec.recheck_budget_exhausted = t.recheck_budget_exhausted;
         rec.valid = a != 3;
@@ -409,6 +412,21 @@ TEST(busy_spin_until_spins_until_deadline) {
   EXPECT_TRUE(clock::now() - t1 < std::chrono::milliseconds(100));
 }
 
+TEST(worker_clock_uses_positive_values_only) {
+  // 状態の判定のクロック: 正の値の最大。平均 (記録だけ) も正の値だけから求める
+  const detail::WorkerClock c = detail::summarize_worker_clock({1.80, 0.0, 2.52, 2.40, -1.0});
+  EXPECT_EQ(c.max_ghz, 2.52);
+  EXPECT_NEAR(c.mean_ghz, (1.80 + 2.52 + 2.40) / 3, 1e-12);
+  const detail::WorkerClock one = detail::summarize_worker_clock({2.0});
+  EXPECT_EQ(one.max_ghz, 2.0);
+  EXPECT_EQ(one.mean_ghz, 2.0);
+  // 正の値がなければ 0 (推定できない環境)
+  for (const auto& v : {std::vector<double>{}, std::vector<double>{0.0, 0.0}, std::vector<double>{-1.0}}) {
+    EXPECT_EQ(detail::summarize_worker_clock(v).max_ghz, 0.0);
+    EXPECT_EQ(detail::summarize_worker_clock(v).mean_ghz, 0.0);
+  }
+}
+
 TEST(clock_probe_inload_time) {
   EXPECT_EQ(detail::clock_probe_inload_at_ms(100), 85);  // 既定 (ピーク段階の確認と同じ 100 ms)
   EXPECT_EQ(detail::clock_probe_inload_at_ms(20), 10);   // 短い負荷では半分
@@ -456,7 +474,8 @@ TEST(summary_probe_lines_show_current_and_candidates) {
   cp.samples.push_back({2020, 2.308, 1.80, 2.52, 2.116, 1.80, 2.52});
   cp.samples.push_back({4120, 2.200, 1.80, 2.48, 2.100, 1.79, 2.50});
   const std::string text = make_summary_text(r);
-  EXPECT_TRUE(text.find("\n  probe rest 2000ms load 100ms workers 8 | current = mean of per-worker estimate after load, "
+  EXPECT_TRUE(text.find("\n  probe rest 2000ms load 100ms workers 8 | current = mean of per-worker estimate after load "
+                        "(record only), (a) current-max = max of the same (used for checks), "
                         "inload = mean of per-worker estimate at 85ms while all workers keep loading "
                         "(GHz, per-worker min-max)\n") != std::string::npos);
   EXPECT_TRUE(text.find("\n    2020ms current 2.308 (1.80-2.52) inload 2.116 (1.80-2.52)\n") != std::string::npos);
@@ -475,7 +494,8 @@ TEST(large_summary_includes_interrupt_and_touch_lines) {
   EXPECT_TRUE(text.find(" attempts 3 wait 8000ms chk 2.11 2.12 2.13 touches 99\n") != std::string::npos);
   EXPECT_TRUE(text.find(" attempts 3 wait 8000ms(NOT recovered) chk 2.11 2.12 2.13 touches 99\n") != std::string::npos);
   EXPECT_TRUE(text.find(" attempts 3 wait 8000ms(budget) chk ") != std::string::npos);
-  EXPECT_TRUE(text.find("\nclock touch 3.50GHz -> wait 10000ms -> baseline 2.40GHz(all-core) | recheck used 30000/30000ms"
+  EXPECT_TRUE(text.find("\nclock touch 3.50GHz -> wait 10000ms -> baseline 2.40GHz(max-worker, mean 2.26) | recheck used "
+                        "30000/30000ms"
                         " | precondition 0ms -> 0.00GHz not-settled\n") != std::string::npos);
 }
 

@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * core が返す JSON (schema_version 8) の表示用モデル。
+ * core が返す JSON (schema_version 9) の表示用モデル。
  * スコア計算などは一切行わず、JSON の値を読んで表示しやすい形にまとめるだけ。
  */
 data class BenchmarkResult(
@@ -22,6 +22,8 @@ data class BenchmarkResult(
     /** 中断の理由 ("left_foreground")。なければ空 */
     val interruption: String,
     val logicalCores: Int,
+    /** 状態の判定に使ったクロックの求め方 ("worker_max" = ワーカーごとの推定値の最大)。schema 8 以前の JSON では空 */
+    val checkClock: String,
     val build: Map<String, String>,
     val tests: List<TestEntry>,
     val topology: Topology,
@@ -51,8 +53,10 @@ data class BenchmarkResult(
         val ghz: Double,
         val waitMs: Int,
         val recovered: Boolean,
-        /** 回復待ちの確認ごとの全コア実効クロック (GHz) */
+        /** 回復待ちの確認ごとのクロック (GHz)。ワーカーごとの推定値の最大 (schema 8 以前は平均) */
         val checkGhz: List<Double>,
+        /** 同じ確認の平均 (GHz)。記録だけで、判定には使われない (schema 9) */
+        val checkMeanGhz: List<Double>,
         /** 確かめ直しの合計の上限で打ち切ったか */
         val recheckBudgetExhausted: Boolean,
     )
@@ -110,6 +114,7 @@ data class BenchmarkResult(
                     waitMs = t.optInt("wait_ms", -1),
                     recovered = t.optBoolean("recovered", true),
                     checkGhz = t.optJSONArray("check_ghz")?.doubles().orEmpty(),
+                    checkMeanGhz = t.optJSONArray("check_mean_ghz")?.doubles().orEmpty(),
                     recheckBudgetExhausted = t.optBoolean("recheck_budget_exhausted", false),
                 )
             }
@@ -130,6 +135,7 @@ data class BenchmarkResult(
                 interrupted = root.optBoolean("interrupted", false),
                 interruption = root.optString("interruption", ""),
                 logicalCores = root.getJSONObject("config").getInt("logical_cores"),
+                checkClock = root.getJSONObject("config").optString("check_clock"),
                 build = build,
                 tests = tests,
                 topology = parseTopology(root.optJSONObject("cpu_topology")),

@@ -217,7 +217,7 @@ ClockProbeComparison run_clock_probe_comparison(int threads, int samples, int re
       const clock::time_point own_start = clock::now();
       busy_spin_until(inload_at);
       inload[static_cast<size_t>(w)] = estimate_clock_ghz();  // 候補 (b): 全ワーカーが負荷を続けている間の推定
-      // 現行の loaded_probe (runner.cpp) と同じく、自分の開始から load_ms が過ぎるまで負荷をかけてから推定する
+      // 判定の loaded_probe (runner.cpp) と同じく、自分の開始から load_ms が過ぎるまで負荷をかけてから推定する
       busy_spin_until(own_start + std::chrono::milliseconds(out.load_ms));
       current[static_cast<size_t>(w)] = estimate_clock_ghz();
     });
@@ -395,7 +395,7 @@ void run_diagnostics(int threads, const CpuTopology& topology, const std::vector
     out.boost.push_back(run_boost_trace(idle, kBoostLoadMs, cancelled));
   }
 
-  // 2. 状態を確かめるクロックの比較 (現行の値と候補 (a)(b)。§6 V22)
+  // 2. 状態を確かめるクロックの比較 (平均、(a) 最大、(b) 負荷中。§6 V22)
   if (cancelled.load()) return;
   out.clock_probe = run_clock_probe_comparison(threads, options.probe_samples, options.probe_rest_ms,
                                                options.probe_load_ms, cancelled, on_step);

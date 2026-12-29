@@ -82,27 +82,16 @@ int Runner::touch_count() {
 
 namespace {
 
-double mean_positive(const std::vector<double>& v) {
-  double sum = 0.0;
-  int n = 0;
-  for (double x : v) {
-    if (x > 0) {
-      sum += x;
-      ++n;
-    }
-  }
-  return n > 0 ? sum / n : 0.0;
-}
-
-// 全コアに load_ms だけ負荷をかけてクロックを上げ、その直後の実効クロック (全スレッド平均) を返す。
-// 状態の判定に使う。OS に依存しない (iOS でも同じ方法で判定できる)
-double loaded_probe(detail::WorkerPool& pool, int load_ms) {
+// 全コアに load_ms だけ負荷をかけてクロックを上げ、その直後の実効クロックを返す。
+// 状態の判定には、ワーカーごとの推定値の最大 (max_ghz) を使う (docs/DESIGN.md §5.5 の候補 (a)。v0.4.0〜)。
+// 平均 (mean_ghz) は記録だけ。OS に依存しない (iOS でも同じ方法で判定できる)
+detail::WorkerClock loaded_probe(detail::WorkerPool& pool, int load_ms) {
   std::vector<double> ghz(static_cast<size_t>(pool.size()), 0.0);
   pool.run([&](int w) {
     detail::busy_spin_ms(load_ms);
     ghz[static_cast<size_t>(w)] = detail::estimate_clock_ghz();
   });
-  return mean_positive(ghz);
+  return detail::summarize_worker_clock(ghz);
 }
 
 // stop を見ながら眠る (50 ms 刻み)
@@ -127,7 +116,7 @@ double test_ghz(const std::vector<WorkerTelemetry>& workers) {
     v.push_back(w.ghz_before);
     v.push_back(w.ghz_after);
   }
-  return mean_positive(v);
+  return detail::summarize_worker_clock(v).mean_ghz;
 }
 
 struct PhasePlan {
@@ -236,7 +225,9 @@ SuiteResult Runner::run_impl(const SuiteFactory& factory, const ProgressCallback
     p.test_id = "start_touch";
     p.test_name = "Measuring clock after the start touch";
     report();
-    suite.start_touch_ghz = loaded_probe(*load_pool, policy.probe_load_ms);
+    const detail::WorkerClock touch = loaded_probe(*load_pool, policy.probe_load_ms);
+    suite.start_touch_ghz = touch.max_ghz;
+    suite.start_touch_mean_ghz = touch.mean_ghz;
     ++p.step;
     // 2. 開始待ち: 負荷をかけずに待つ。1 秒ごとに進捗を通知する
     p.phase = "start_wait";
@@ -259,7 +250,11 @@ SuiteResult Runner::run_impl(const SuiteFactory& factory, const ProgressCallback
     p.test_id = "baseline";
     p.test_name = "Measuring baseline clock";
     report();
-    if (!stop_.load()) suite.baseline_ghz = loaded_probe(*load_pool, policy.probe_load_ms);
+    if (!stop_.load()) {
+      const detail::WorkerClock baseline = loaded_probe(*load_pool, policy.probe_load_ms);
+      suite.baseline_ghz = baseline.max_ghz;
+      suite.baseline_mean_ghz = baseline.mean_ghz;
+    }
     ++p.step;
   }
 
@@ -285,9 +280,11 @@ SuiteResult Runner::run_impl(const SuiteFactory& factory, const ProgressCallback
       while (!stop_.load()) {
         p.wait_ms = elapsed;
         report();
-        const double g = loaded_probe(*load_pool, policy.precondition_chunk_ms);
+        const detail::WorkerClock load_clock = loaded_probe(*load_pool, policy.precondition_chunk_ms);
+        const double g = load_clock.max_ghz;
         elapsed += policy.precondition_chunk_ms;
         suite.precondition.ghz = g;
+        suite.precondition.mean_ghz = load_clock.mean_ghz;
         const bool settled = prev > 0 && g > 0 && std::abs(g - prev) / prev <= policy.precondition_settle;
         if (elapsed >= policy.precondition_min_ms && (settled || g <= 0)) {
           suite.precondition.settled = settled;
@@ -345,8 +342,10 @@ SuiteResult Runner::run_impl(const SuiteFactory& factory, const ProgressCallback
           waited = policy.min_rest_ms;
           int rechecks = 0;
           while (!stop_.load()) {
-            recovery_ghz = loaded_probe(*load_pool, policy.probe_load_ms);  // 5. 確認
-            rec.check_ghz.push_back(recovery_ghz);
+            const detail::WorkerClock check = loaded_probe(*load_pool, policy.probe_load_ms);  // 5. 確認
+            recovery_ghz = check.max_ghz;
+            rec.check_ghz.push_back(check.max_ghz);
+            rec.check_mean_ghz.push_back(check.mean_ghz);
             if (suite.baseline_ghz <= 0 || recovery_ghz >= suite.baseline_ghz * policy.recovered_ratio) {
               recovered = true;
               break;
@@ -384,6 +383,7 @@ SuiteResult Runner::run_impl(const SuiteFactory& factory, const ProgressCallback
         r.recovered = recovered;
         r.recovery_ghz = recovery_ghz;
         r.check_ghz = rec.check_ghz;
+        r.check_mean_ghz = rec.check_mean_ghz;
         r.recheck_budget_exhausted = budget_exhausted;
 
         WindowedRun run;

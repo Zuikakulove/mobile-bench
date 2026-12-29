@@ -557,9 +557,9 @@ TEST(runner_reads_expected_checksum_after_setup) {
   EXPECT_EQ(r.tests[0].expected_checksum, 777u);
 }
 
-// ---- JSON (schema 8) と要約の書式 ------------------------------------------------------
+// ---- JSON (schema 9) と要約の書式 ------------------------------------------------------
 
-TEST(json_schema8_keys) {
+TEST(json_schema9_keys) {
   RunConfig cfg = peak_only_config();
   cfg.policy.sustained_phase = true;
   Runner runner(cfg);
@@ -569,8 +569,10 @@ TEST(json_schema8_keys) {
     return v;
   });
   const std::string json = to_json(r, false);
-  for (const char* key : {"\"schema_version\":8", "\"score_formula\":\"reference_ns_per_unit / median_ns_per_unit * 1000\"",
-                          "\"config\":{\"warmup_windows\":1,\"measured_windows\":5,", "\"start_touch_ghz\":",
+  for (const char* key : {"\"schema_version\":9", "\"score_formula\":\"reference_ns_per_unit / median_ns_per_unit * 1000\"",
+                          "\"config\":{\"warmup_windows\":1,\"measured_windows\":5,",
+                          "\"check_clock\":\"worker_max\",\"start_touch_ghz\":",
+                          "\"start_touch_mean_ghz\":", "\"baseline_mean_ghz\":", "\"mean_ghz\":", "\"check_mean_ghz\":[",
                           "\"start_wait_ms\":50,", "\"baseline_ghz\":",
                           "\"recheck\":{\"max_per_attempt\":2,\"interval_ms\":20,\"budget_ms\":10000,\"used_ms\":0,"
                           "\"exhausted\":false}",
@@ -826,15 +828,21 @@ TEST(full_procedure_runs_start_wait_then_peak_then_sustained) {
   EXPECT_TRUE(r.tests[2].check_ghz.empty());
   EXPECT_TRUE(r.precondition.ms >= 60 && r.precondition.ms <= 120);
 #if defined(__x86_64__) || defined(__aarch64__)
-  EXPECT_TRUE(r.start_touch_ghz > 0.3);
-  EXPECT_TRUE(r.baseline_ghz > 0.3);
+  EXPECT_TRUE(r.start_touch_mean_ghz > 0.3);
+  EXPECT_TRUE(r.baseline_mean_ghz > 0.3);
+  EXPECT_TRUE(r.precondition.mean_ghz > 0.3);
 #endif
+  // 判定の値 (ワーカーごとの推定値の最大) は、記録だけの平均以上
+  EXPECT_TRUE(r.start_touch_ghz >= r.start_touch_mean_ghz - 1e-9);
+  EXPECT_TRUE(r.baseline_ghz >= r.baseline_mean_ghz - 1e-9);
+  EXPECT_TRUE(r.precondition.ghz >= r.precondition.mean_ghz - 1e-9);
   EXPECT_TRUE(r.tests[0].recovered);
   EXPECT_EQ(r.tests[0].check_ghz.size(), 1u);
   EXPECT_EQ(r.tests[0].attempts, 1);
   EXPECT_TRUE(contains(r.summary_text, "\nclock touch "));
   EXPECT_TRUE(contains(r.summary_text, "GHz -> wait 50ms -> baseline "));
-  EXPECT_TRUE(contains(r.summary_text, "GHz(all-core) | recheck used 0/10000ms | precondition "));
+  EXPECT_TRUE(contains(r.summary_text, "GHz(max-worker, mean "));
+  EXPECT_TRUE(contains(r.summary_text, ") | recheck used 0/10000ms | precondition "));
   EXPECT_TRUE(contains(r.summary_text, "[sustained a] npu "));
   // 持続段階には待ちがないので、wait と chk を出さない
   const auto pos = r.summary_text.find("[sustained a] npu ");
@@ -883,6 +891,13 @@ TEST(peak_wait_rechecks_twice_and_records_not_recovered) {
   EXPECT_EQ(t.check_ghz.size(), 3u);  // 確認 1 回 + 確かめ直し 2 回
   EXPECT_EQ(t.wait_ms, 20 + 2 * 20);  // min_rest + 2 x check_interval
   EXPECT_NEAR(t.recovery_ghz, t.check_ghz.back(), 1e-12);  // 最後の確認の値
+  // 確認ごとに、判定の値 (最大) と記録だけの平均を残す。採用した回の値は attempt_log と同じ
+  EXPECT_EQ(t.check_mean_ghz.size(), t.check_ghz.size());
+  for (size_t i = 0; i < t.check_ghz.size() && i < t.check_mean_ghz.size(); ++i) {
+    EXPECT_TRUE(t.check_mean_ghz[i] > 0.0 && t.check_ghz[i] >= t.check_mean_ghz[i] - 1e-9);
+  }
+  EXPECT_TRUE(t.attempt_log[0].check_ghz == t.check_ghz);
+  EXPECT_TRUE(t.attempt_log[0].check_mean_ghz == t.check_mean_ghz);
   EXPECT_TRUE(!t.recheck_budget_exhausted);
   EXPECT_EQ(r.recheck.used_ms, 40);
   EXPECT_TRUE(t.valid);  // 「回復せず」でも測る
@@ -944,6 +959,7 @@ TEST(sustained_only_skips_start_wait) {
   EXPECT_TRUE(phases.count("prepare") == 0);
   EXPECT_EQ(r.start_wait_ms, 0);
   EXPECT_EQ(r.baseline_ghz, 0.0);
+  EXPECT_EQ(r.baseline_mean_ghz, 0.0);
   EXPECT_EQ(r.phases.size(), 1u);
   EXPECT_EQ(r.tests[0].wait_ms, -1);
   EXPECT_TRUE(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(4000));

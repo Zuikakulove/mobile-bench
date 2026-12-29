@@ -13,11 +13,11 @@ mobilebench_apply_flags(mobilebench_tests)
 add_test(NAME core_unit_tests COMMAND mobilebench_tests)
 
 if(MB_BUILD_CLI)
-  # 実際のテストを 1 つ実行し、チェックサムが一致して JSON (schema 8) が出ることを確認。
+  # 実際のテストを 1 つ実行し、チェックサムが一致して JSON (schema 9) が出ることを確認。
   # 開始待ちだけを短くする (docs/PHASE1_PLAN.md P3.18。既定の手順は core-test.yml の「Run full benchmark」が通す)
   add_test(NAME cli_smoke COMMAND mobilebench_cli --only cpu.single.sieve --start-wait-ms 100 --quiet --compact)
   set_tests_properties(cli_smoke PROPERTIES PASS_REGULAR_EXPRESSION
-    "\"schema_version\":8.*\"valid\":true.*\"window_ms\":200,\"reference_ns_per_unit\":[0-9]+,\"median_ns_per_unit\":[1-9]")
+    "\"schema_version\":9.*\"check_clock\":\"worker_max\".*\"valid\":true.*\"window_ms\":200,\"reference_ns_per_unit\":[0-9]+,\"median_ns_per_unit\":[1-9]")
 endif()
 
 if(MB_BUILD_CLI)

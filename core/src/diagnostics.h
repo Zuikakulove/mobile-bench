@@ -1,8 +1,8 @@
 // 診断モード: スコアに含めない切り分け用の計測。
 //
 // 1. ブーストの持続: 休止後に 1 コアへ連続負荷をかけ、実効クロックの推移を記録
-// 2. 状態を確かめるクロックの比較: 同じ全コア負荷から、現行の求め方の値と、次の候補 (a)(b) (docs/DESIGN.md §5.5)
-//    の値を並べて記録する (§6 V22)。ピーク段階の判定には使わない
+// 2. 状態を確かめるクロックの比較: 同じ全コア負荷から、平均 (v0.3.x までの判定の求め方)、(a) 最大 (v0.4.0 からの
+//    判定の求め方)、(b) 負荷中の推定の値を並べて記録する (docs/DESIGN.md §5.5、§6 V22)。ここの値は判定に使わない
 // 3. コアの種類ごとの性能: クラスタごとにスレッドを固定 (Android/Linux) し、
 //    1 クロックあたりの性能 (Mcycles/unit, flops/cycle) を 1 スレッド / 全スレッドで測る。
 //    スコア対象の単位 (篩 上限 100 万、行列積 n=576 の 1 片) の時間と、いちばん長かった 1 単位も測る (§6 V21)。
@@ -41,8 +41,8 @@ void run_diagnostics(int threads, const CpuTopology& topology, const std::vector
 
 // 個別の診断 (テスト用に公開)
 BoostTrace run_boost_trace(int idle_ms, int load_ms, const std::atomic<bool>& cancelled);
-// samples 回、rest_ms 休んでから全コアに load_ms の負荷をかけ、現行の値と候補 (b) の値を記録する
-// (候補 (a) は現行の値の最大)
+// samples 回、rest_ms 休んでから全コアに load_ms の負荷をかけ、負荷の直後の推定 (current。平均・最小・最大) と
+// 候補 (b) の値を記録する (v0.4.0 からの判定の値 (a) は current の最大)
 ClockProbeComparison run_clock_probe_comparison(int threads, int samples, int rest_ms, int load_ms,
                                                 const std::atomic<bool>& cancelled, const StepCallback& on_step);
 // 候補 (b) を推定する時点 (負荷の開始から)。max(load_ms - 15, load_ms / 2)

@@ -104,48 +104,52 @@ v0.2.x の「総処理量 16 単位を取り合う」方式は、終わりぎわ
 スマホは、発熱や電力の状態によって CPU のクロックや使えるコアが数百ミリ秒〜数十秒単位で変わります。
 そのため同じテストを 2 つの条件で測り、**ピークスコア**と**持続スコア**を並べて表示します。手順の数値は初期値です（`docs/DESIGN.md` §5.5）。
 
-1. **準備**：開始のタッチの直後に、全コアに 100ms 負荷をかけた直後の実効クロックを測ります（`config.start_touch_ghz`。記録するだけ）。
+1. **準備**：開始のタッチの直後に、全コアに 100ms 負荷をかけた直後の実効クロックを測ります（`config.start_touch_ghz`。記録するだけ）。値は、スレッドごとの推定値の**最大**です（v0.4.0〜。`config.check_clock` = `"worker_max"`。v0.3.x までは平均）。
 2. **開始待ち**：負荷をかけずに 10 秒待ちます。画面に残り時間と「端末を置いて、画面に触れないでください」を出します（`config.start_wait_ms`）。
 3. **基準クロック**：開始待ちの後に同じ方法で測り、「回復した状態」の基準にします（`config.baseline_ghz`）。
-4. **ピーク**：各テストの前に 2 秒休み、全コアのクロックを確かめます。基準の 95% 以上なら測ります。届かなければ 3 秒休んで確かめ直します（テストごとに 2 回まで。待ちは最大 8 秒）。確かめ直しの休みは、ピーク段階の合計で 30 秒までです（`config.recheck`）。届かないまま上限に達したら「回復せず」と記録して測ります。
+4. **ピーク**：各テストの前に 2 秒休み、同じ方法でクロックを確かめます。基準の 95% 以上なら測ります。届かなければ 3 秒休んで確かめ直します（テストごとに 2 回まで。待ちは最大 8 秒）。確かめ直しの休みは、ピーク段階の合計で 30 秒までです（`config.recheck`）。届かないまま上限に達したら「回復せず」と記録して測ります。
    短時間の操作（アプリの起動や画面の切り替え）で出る性能に近い値です。
-5. **持続**：全コアに 3 秒以上負荷をかけ、クロックの変化が 3% 以内に落ち着いたら（最長 10 秒）、休みを挟まずに 4 テストを続けて測ります。
+5. **持続**：全コアに 3 秒以上負荷をかけ、クロック（同じくスレッドごとの最大）の変化が 3% 以内に落ち着いたら（最長 10 秒）、休みを挟まずに 4 テストを続けて測ります。
    ゲームなど、負荷が続く場面での性能に近い値です。
 6. **安定性の判定**（両段階）：本計測の 5 窓の「1 単位あたりの時間」の (最大 − 最小) ÷ 中央値 が 6% を超えたら測り直します（最大 2 回）。最もばらつきの小さい回を採用し、それでも 6% を超えていれば「不安定」の印を付けます（`tests[].stable`）。採用しなかった回も、待ち時間・確認の値・ばらつき・窓の値を `tests[].attempt_log` と要約の `rej` の行に残します。
 
 - 状態の判定には、iOS でも使える「実効クロックの推定」（下記）だけを使います。そのため両 OS で同じ手順になります。
+- 判定に使うクロックを最大に替えたのは、平均だと、スレッドがどのコアに載ったかで値が動くためです（`docs/DESIGN.md` §5.5、§6 V22）。平均の値も、v0.3.x と比べるための記録として JSON に残します（`config.start_touch_mean_ghz`、`baseline_mean_ghz`、`precondition.mean_ghz`、`tests[].check_mean_ghz`。判定には使いません）。要約では、基準クロックだけ平均を並べます（`baseline 2.52GHz(max-worker, mean 2.26)`）。`chk` は最大の値です。判定の線（95%、3%）は変えていません。
 - 計測全体には、開発環境の CLI で約 40 秒（診断モードでは約 90 秒）かかりました。端末では、回復待ちや測り直しの分だけ延びます（ピーク段階の確かめ直しは合計 30 秒まで）。
 - **計測中にアプリが前面を離れたら、計測を中止して無効にします**（v0.2.2〜）。ホーム画面に戻った、別のアプリに切り替えた、などです（Android は `Activity.onStop`。画面の回転などの構成変更によるものは除きます。iOS は `UIApplication.didEnterBackgroundNotification`）。それまでに終わったテストの結果は残りますが、結果全体は無効（`valid: false`）になり、JSON に `"interrupted": true, "interruption": "left_foreground"` と出ます。利用者が「中止」を押した場合（`cancelled`）とは区別します。診断モードの計測中でも同じです。通知の領域を引き下ろすなど、アプリが見えたまま一時的に操作を受けなくなる場合は対象外です。iOS の動作は実機で確かめていません。中止と中断は、休みと確認の間と、テストの回と回の間で見ます（6 つの窓の途中では見ません）。
 - **計測中の画面へのタッチを記録します**（v0.2.2〜）。アプリの画面に指が触れた回数と時刻（計測の開始からの ms。JSON の `input`）と、テストごとの回数（`tests[].touches`）、回ごとの回数（`tests[].attempt_log[].touches`。v0.3.0〜）です。開始のタッチ（「計測開始」ボタン）は入りません。「中止」ボタンへのタッチは入ります。アプリの外（通知の領域など）へのタッチは記録できません。判定とスコアには使わず、画面にも出しません（要約と JSON にだけ出ます）。iOS の動作は実機で確かめていません。
 
-### JSON の例（抜粋。schema 8）
+### JSON の例（抜粋。schema 9）
 
 ```json
 {
-  "schema_version": 8,
-  "benchmark_version": "0.3.0",
+  "schema_version": 9,
+  "benchmark_version": "0.4.0",
   "score_formula": "reference_ns_per_unit / median_ns_per_unit * 1000",
-  "overall_score": 1003.849,
-  "scores": { "peak": { "score": 1003.849, "valid": true, "stable": true },
-              "sustained": { "score": 1006.830, "valid": true, "stable": true },
-              "retention": 1.0030 },
+  "overall_score": 689.096,
+  "scores": { "peak": { "score": 689.096, "valid": true, "stable": false },
+              "sustained": { "score": 698.662, "valid": true, "stable": true },
+              "retention": 1.0139 },
   "valid": true,
   "config": { "warmup_windows": 1, "measured_windows": 5, "logical_cores": 4,
-              "start_touch_ghz": 3.901, "start_wait_ms": 10000, "baseline_ghz": 3.926,
-              "recheck": { "max_per_attempt": 2, "interval_ms": 3000, "budget_ms": 30000, "used_ms": 0, "exhausted": false } },
+              "check_clock": "worker_max", "start_touch_ghz": 3.100, "start_touch_mean_ghz": 3.100,
+              "start_wait_ms": 10000, "baseline_ghz": 2.900, "baseline_mean_ghz": 2.789,
+              "recheck": { "max_per_attempt": 2, "interval_ms": 3000, "budget_ms": 30000, "used_ms": 0, "exhausted": false },
+              "precondition": { "ms": 5500, "ghz": 3.400, "mean_ghz": 3.400, "settled": true } },
   "build": { "os": "linux", "arch": "x86_64", "compiler": "gcc 13.3.0",
-             "flags_profile": 1, "flags": "-O2 -ffp-contract=on", "optimized": true },
+             "flags_profile": 2, "flags": "-O2 -ffp-contract=on", "optimized": true },
   "tests": [
     { "phase": "peak", "id": "cpu.single.sieve", "name": "CPU Single-thread Integer (Sieve)",
       "category": "cpu_single", "threads": 1, "window_ms": 200,
-      "reference_ns_per_unit": 840000, "median_ns_per_unit": 811612, "score": 1034.977,
-      "valid": true, "checksum_ok": true, "stable": true, "spread": 0.0068, "attempts": 1,
-      "wait_ms": 2000, "recovered": true, "check_ghz": [4.201],
+      "reference_ns_per_unit": 840000, "median_ns_per_unit": 1340042, "score": 626.846,
+      "valid": true, "checksum_ok": true, "stable": true, "spread": 0.0239, "attempts": 2,
+      "wait_ms": 2000, "recovered": true, "check_ghz": [3.100], "check_mean_ghz": [3.096],
       "checksum": "78498", "expected_checksum": "78498",
-      "windows": [ { "warmup": true, "units": 253, "ns_per_unit": 791401, "units_per_sec": 1263.581,
-                     "workers": [ {"units": 253, "ns": 200224564, "cpus": [2], "unit_ns_min": 773083, "unit_ns_max": 873159} ] },
+      "windows": [ { "warmup": true, "units": 151, "ns_per_unit": 1328532, "units_per_sec": 752.710,
+                     "workers": [ {"units": 151, "ns": 200608380, "cpus": [3], "unit_ns_min": 1086843, "unit_ns_max": 1471150} ] },
                    ... ],
-      "attempt_log": [ { "attempt": 1, "adopted": true, "wait_ms": 2000, "check_ghz": [4.201], ... } ] }
+      "attempt_log": [ { "attempt": 1, "adopted": false, "wait_ms": 2000, "check_ghz": [3.100], "check_mean_ghz": [3.100], ... },
+                       { "attempt": 2, "adopted": true, "wait_ms": 2000, "check_ghz": [3.100], "check_mean_ghz": [3.096], ... } ] }
   ],
   "cpu_topology": { ... }
 }
@@ -190,7 +194,7 @@ v0.2.x の「総処理量 16 単位を取り合う」方式は、終わりぎわ
 | `workers[]` | ワーカーごとの `ghz_before` / `ghz_after`：6 つの窓の直前・直後に推定した**実効クロック**（GHz） |
 | `cpu_khz_before` / `cpu_khz_after` | 計測の直前・直後の各コアの周波数（OS の報告値、kHz） |
 | `cpu_cap_khz` | 計測直前の各コアの**周波数上限**（`scaling_max_freq`）。発熱や省電力でこの上限が下げられると、性能が頭打ちになる |
-| `check_ghz`, `wait_ms`, `recovered`, `recheck_budget_exhausted` | ピーク段階の回復待ち：確認ごとの全コアのクロック、待った時間、回復したか、合計の上限で打ち切ったか |
+| `check_ghz`, `check_mean_ghz`, `wait_ms`, `recovered`, `recheck_budget_exhausted` | ピーク段階の回復待ち：確認ごとのクロック（スレッドごとの推定値の最大。`check_mean_ghz` は記録だけの平均）、待った時間、回復したか、合計の上限で打ち切ったか |
 | `attempt_log[]` | すべての回（採用しなかった回を含む）の、待ち・確認の値・ばらつき・本計測の窓の値・タッチの数 |
 | `tests[].conditions_before` / `conditions_after` | テスト開始時・終了時の端末の状態（下記） |
 | `cpu_topology` | 各コアの最大周波数、`cpu_capacity`、L2/L3 キャッシュのサイズと共有範囲（iOS は `perf_levels`） |
@@ -223,11 +227,11 @@ v0.2.0 の 2 段階計測は、この結果をもとに設計しました。
 スコア対象のテスト（ピーク・持続）の後に、次の計測を追加で行います（1分程度）。v0.3.0 から、どの計測も固定時間方式の単位（`TimedKernel`）で動きます。
 
 - **ブーストの持続**（`diagnostics.boost`）：1秒・4秒休ませた後、1コアに2秒間連続で負荷をかけ、作業単位ごとの実効クロックと実行 CPU を記録します。休止でブーストが回復するか、何秒続くかを確認するためのものです。
-- **状態を確かめるクロックの比較**（`diagnostics.clock_probe`、v0.2.1〜）：ピーク段階の回復の確認と同じ「2秒休んで全コアに100msの負荷」を12回行い、1 回の負荷から次の値を並べて記録します（`docs/DESIGN.md` §5.5、§6 V22）。判定には使いません。
-  - 現行の求め方（`current`）：各スレッドが負荷の直後に短く推定した値の平均。
-  - 候補 (a)：各スレッドの推定値の最大（`current_max`）。
+- **状態を確かめるクロックの比較**（`diagnostics.clock_probe`、v0.2.1〜）：ピーク段階の回復の確認と同じ「2秒休んで全コアに100msの負荷」を12回行い、1 回の負荷から次の値を並べて記録します（`docs/DESIGN.md` §5.5、§6 V22）。ここで測った値は判定に使いません。
+  - 平均（`current`）：各スレッドが負荷の直後に短く推定した値の平均。v0.3.x までの判定の求め方です。
+  - (a)（`current_max`）：同じ推定値の最大。v0.4.0 からの判定の求め方です。
   - 候補 (b)（`inload`、v0.2.2〜）：全スレッドが負荷を続けたまま、負荷の開始から 85ms の同じ時刻に推定した値の平均（`inload_at_ms`。最小と最大も記録します）。
-  - 要約の `probe` の集計の行に、現行、(a)、(b)、(b) の最大のそれぞれについて、12 個の平均と幅（(最大 − 最小) ÷ 平均）を出します。v0.2.1 の案（負荷の後半 50ms に回した加算の数から求める `counted`）は、実機で幅が広がったので v0.2.2 で消しました。
+  - 要約の `probe` の集計の行に、平均、(a)、(b)、(b) の最大のそれぞれについて、12 個の平均と幅（(最大 − 最小) ÷ 平均）を出します。v0.2.1 の案（負荷の後半 50ms に回した加算の数から求める `counted`）は、実機で幅が広がったので v0.2.2 で消しました。
 - **コアの種類ごとの性能**（`diagnostics.clusters`）：同じ capacity・最大周波数のコア群（クラスタ）ごとに、篩（`sieve` = 上限 4000 万の 1 回、`sieve1m` = 上限 100 万の 1 回）と行列積（`matmul128` = n=128 の 1 回、キャッシュに収まるサイズ。`matmul576p` = n=576 の 1/81 の片）を測ります。1スレッドの場合と、クラスタの全コアに1スレッドずつ載せた場合の両方です。`sieve1m` と `matmul576p` はスコア対象の単位で、単位の大きさの規則（最も遅いコアで 10 ms 以下）を確かめるための計測です（`docs/DESIGN.md` §6 V21）。`matmul576p` は、行列積 1 回ぶん（81 片）のウォームアップの後に 3 回ぶん（243 片）を測ります。`sieve` と `matmul128` は v0.2.x と同じ処理で、ビルドの間の比較（§6 V24）に使います（v0.4.0 からは新しいカーネルで測るので、v0.3.x 以前の値とは機械語が違います）。v0.4.0 から、篩の変種 `sieve1m@0`、`sieve1m@16`、`sieve1m@32`、`sieve1m@48`（`sieve1m` と同じ処理で、最内ループの位置だけを 0〜48 バイトずらしたもの）も測ります。同じビルドの中で、ループの位置によって速さが変わるかを見るためです（§6 V24）。
   - いちばん長かった 1 単位（`max_ms_per_unit`。要約では `max`）も出します。`matmul576p` では片の最大時間です（v0.3.0〜。v0.2.x の `matmul576` = n=576 の 1 回は、`matmul576p` に置き換えました）。
   - 結果は **1単位あたりのサイクル数（Mcycles/unit = ms × 負荷中の GHz）** と **1サイクルあたりの FLOP 数** で出します。こうするとクロック状態の違いに左右されず、コアの種類どうしを比べられます。

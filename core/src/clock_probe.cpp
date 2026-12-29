@@ -105,4 +105,18 @@ double quick_clock_ghz() {
 #endif
 }
 
+WorkerClock summarize_worker_clock(const std::vector<double>& ghz) {
+  WorkerClock c;
+  double sum = 0.0;
+  int n = 0;
+  for (double g : ghz) {
+    if (g <= 0) continue;
+    c.max_ghz = std::max(c.max_ghz, g);
+    sum += g;
+    ++n;
+  }
+  if (n > 0) c.mean_ghz = sum / n;
+  return c;
+}
+
 }  // namespace mb::detail

@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <vector>
 
 namespace mb::detail {
 
@@ -22,5 +23,12 @@ void busy_spin_until(std::chrono::steady_clock::time_point deadline);
 
 // 負荷中に挟む短い版 (2 万加算 x 3 回の最大値、4GHz で計約 15µs)
 double quick_clock_ghz();
+
+// ワーカーごとの推定値 (0 = 推定できなかった) を 1 つの値にまとめる。正の値だけを使い、正の値がなければ 0
+struct WorkerClock {
+  double max_ghz = 0.0;   // 最大。状態の判定に使う (docs/DESIGN.md §5.5 の候補 (a)。v0.4.0〜)
+  double mean_ghz = 0.0;  // 平均。記録だけ (v0.3.x までの判定の値)
+};
+WorkerClock summarize_worker_clock(const std::vector<double>& ghz);
 
 }  // namespace mb::detail

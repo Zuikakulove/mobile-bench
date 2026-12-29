@@ -1202,6 +1202,9 @@ docs/PHASE2_PLAN.md P5.4 の「作業」の 1〜5 です。
 | F | P3.11 | 診断の所要時間を PR の説明に書き、画面の文言を直す(I) | 開発環境の CLI(`--diagnostics`、開始待ち 10 秒を含む)で、0.3.0 の `main` が 92 秒、このブランチが 91 秒だった(篩の変種 4 つ × 1T と NT を足した。共有の環境なので、1 秒の差は意味を持たない)。画面の文言は変えていない(P3.14 のとおり PR-I で直す) | 実機では、変種の分(クラスタごとに篩 上限 100 万の 480 単位。基準機の遅いコアで約 1.5 秒)延びる見込み【推測】 |
 | F | L14 | 16 KB 未満なら、リンクの指定を足す | `android/app/src/main/cpp/CMakeLists.txt` に `-Wl,-z,max-page-size=16384` と `-Wl,-z,common-page-size=16384` を足した。3 つの `PT_LOAD` の `Align` が 0x4000 になった | Android の資料(developer.android.com の「Support 16 KB page sizes」)が、NDK r27 以前に示す 2 つの指定。0.3.0 の `.so` は 0x1000 だった(§6 C8) |
 | F | P1.4、PR-E の `kernel_layout.py` | — | `kernel_layout.py` と `compare_kernels.py` の対象の関数を、0.4.0 のカーネルの名前に替えた。`kernel-layout.yml`(手動だけ。build 12 と 15)で 0.2.x を調べ直すときは、0.3.x のコミットの `kernel_layout.py` を使う(ワークフローの説明に書いた) | 0.3.x の関数(`count_primes_segmented` など)は、スコア対象と診断から外れたため |
+| G | P3.7(JSON のキーの名前は任せる) | `check_mean_ghz` など | 足したキーは `config.check_clock`(`"worker_max"`)、`config.start_touch_mean_ghz`、`config.baseline_mean_ghz`、`config.precondition.mean_ghz`、`tests[].check_mean_ghz`、`tests[].attempt_log[].check_mean_ghz`。要約に出す平均は、例のとおり基準クロックだけにした。開始のタッチ直後、確認、事前負荷の平均は JSON だけにある | 要約を長くしないため。実機の結果を要約で受け取るとき、0.3.0 と平均で比べられるのは基準クロックだけになる(診断モードの `probe` の行には、平均と最大の両方が出る) |
+| G | P3.13(`analyze_summary.py` に足す集計。PR の割り当てなし) | 確認の値 ÷ 基準の最小と 0.96 未満の数(M1)、事前負荷の時間 | この PR で入れた。実行ごとと、2 回以上の実行のまとめに出す。採用しなかった回と、確かめ直しの前の値も数える。0.3.x(平均)と 0.4.0(最大)の値は混ぜず、分けて出す | M1 は候補 (a) の動作を見る集計で、この PR の変更と対になるため。要約の小数 2 桁の値から計算するので、比には最大で約 0.4% の丸めの誤差がある(2.5 GHz 前後のとき) |
+| G | P4.3(直す文書) | §5.5、§4-Q7、`CLAUDE.md`、`README.md` | 加えて、`docs/DESIGN.md` の §5.2(schema 9)と §8 フェーズ 2 の状態、`docs/measurements/README.md` も直した | P2.5(事実が変わった箇所は同じ PR で直す) |
 
 ---
 

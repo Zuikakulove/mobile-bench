@@ -1,12 +1,14 @@
 import Foundation
 
-/// core が返す JSON (schema_version 8) の表示用モデル。
+/// core が返す JSON (schema_version 9) の表示用モデル。
 /// スコア計算などは一切行わず、JSON の値をそのまま読むだけ。
 struct BenchmarkResult: Decodable {
     struct Config: Decodable {
         let warmupWindows: Int
         let measuredWindows: Int
         let logicalCores: Int
+        /// 状態の判定に使ったクロックの求め方 ("worker_max" = ワーカーごとの推定値の最大。schema 9。省略可能)
+        let checkClock: String?
     }
 
     struct Build: Decodable {
@@ -56,8 +58,10 @@ struct BenchmarkResult: Decodable {
         let ghz: Double?
         let waitMs: Int?
         let recovered: Bool?
-        /// 回復待ちの確認ごとの全コア実効クロック (GHz)
+        /// 回復待ちの確認ごとのクロック (GHz)。ワーカーごとの推定値の最大 (schema 8 以前は平均)
         let checkGhz: [Double]?
+        /// 同じ確認の平均 (GHz)。記録だけで、判定には使われない (schema 9。省略可能)
+        let checkMeanGhz: [Double]?
         /// 確かめ直しの合計の上限で打ち切ったか
         let recheckBudgetExhausted: Bool?
         /// peak と sustained で同じ id のテストがあるため、一覧の識別子は段階込みにする

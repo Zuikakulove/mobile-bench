@@ -11,13 +11,16 @@
   - 0.3.0: 固定時間方式 (docs/PHASE1_PLAN.md P3.15)。clock の行 (開始のタッチ直後のクロック、開始待ち、基準クロック、
     確かめ直しの合計)、テストの見出し (npu、ref、win、wait の後の chk)、ghz の行、窓の行 (単位数と ns/unit)、
     採用しなかった回の行 (rej)、クラスタ別の行の max (いちばん長かった 1 単位)。
+  - 0.4.0: 状態の判定のクロックが、ワーカーごとの推定値の平均から最大に替わった (docs/DESIGN.md §5.5)。clock の行の
+    「baseline 2.26GHz(all-core)」が「baseline 2.52GHz(max-worker, mean 2.26)」になり、chk なども最大の値になった。
 
 見る観点: V2・V3・V7 (テストごとの時間、busy、回復待ち)、V21 (クラスタ別の単位の案)、
 V22 (状態を確かめるクロックの求め方。0.2.1 は現行と counted、0.2.2 は現行と候補 (a)(b))、
 V25 (前面を離れたら無効になるか)、V26 (画面へのタッチの記録)。
 0.3.0 では加えて: V4 (窓ごとの単位数と ns/unit、ばらつき、窓を追って下がる傾向)、V15 (ウォームアップの窓と本計測の窓の CPU)、
 採用しなかった回、V5 (d) (開始のタッチ直後のクロックと基準クロックの比、「回復せず」の数、タッチの数)、
-V21 (片の最大時間と 10 ms の比較)、V14 (実行をまたいだスコアの変動係数。3 回以上あるとき)。
+V21 (片の最大時間と 10 ms の比較)、V14 (実行をまたいだスコアの変動係数。3 回以上あるとき)、
+回復の確認の値 ÷ 基準クロックの最小と 0.96 未満の数、事前負荷の時間 (docs/PHASE2_PLAN.md M1)。
 
 解釈できない行は「?? 」を付けて出す。読み飛ばす行 (columns:、行列サイズ掃引の表など) は、既知の行として扱う。
 
@@ -36,6 +39,8 @@ import sys
 HEADER_RE = re.compile(r"^(MobileBench v\S+ \|.*) \| part (\d+)/(\d+)$")
 # 0.3.0 の回復待ちの記録: " wait 8000ms(NOT recovered)(budget) chk 2.10 2.12" (待っていなければ、ない)。グループは 4 つ
 WAIT_RE = r"(?: wait (\d+)ms(\(NOT recovered\))?(\(budget\))?(?: chk((?: [\d.]+)+))?)?"
+# 回復の確認の値 ÷ 基準クロックを数える線 (docs/PHASE2_PLAN.md L12。判定の線 0.95 より少し上。判定そのものではない)
+CHECK_RATIO_LINE = 0.96
 END_RE = re.compile(r"^END part (\d+)/(\d+) chars=(\d+)$")
 
 
@@ -132,7 +137,8 @@ def parse(key, run, lines):
     out = {"key": key, "paths": sorted(run["paths"]), "parts": len(run["parts"]), "total_parts": run["total"],
            "problems": run["problems"], "legacy": run["legacy"],
            "chars": run.get("chars", sum(len(ln) + 1 for ln in lines)),
-           "tests": [], "boost": [], "clusters": [], "probe": [], "cond_base": {}, "unknown": []}
+           "tests": [], "boost": [], "clusters": [], "probe": [], "cond_base": {}, "unknown": [],
+           "check_clock": "all-core"}  # 状態の判定のクロック: all-core = 平均 (0.3.x まで)、max-worker = 最大 (0.4.0 から)
     cur = None
     cluster = None
     for ln in lines:
@@ -166,17 +172,21 @@ def parse(key, run, lines):
         if m:
             out["cond_base"] = parse_conditions(m.group(1))
             continue
-        m = re.match(r"clock touch ([\d.]+)GHz -> wait (\d+)ms -> baseline ([\d.]+)GHz\(all-core\) \| recheck used (\d+)/(\d+)ms"
+        m = re.match(r"clock touch ([\d.]+)GHz -> wait (\d+)ms -> baseline ([\d.]+)GHz"
+                     r"\((?:all-core|max-worker, mean ([\d.]+))\) \| recheck used (\d+)/(\d+)ms"
                      r" \| precondition (\d+)ms -> ([\d.]+)GHz (\S+)$", ln)
         if m:  # 0.3.0 以降
             out["format"] = "0.3"
             out["start_touch"] = float(m.group(1))
             out["start_wait"] = int(m.group(2))
             out["baseline"] = float(m.group(3))
-            out["recheck_used"], out["recheck_budget"] = int(m.group(4)), int(m.group(5))
-            out["precondition_ms"] = int(m.group(6))
-            out["precondition_ghz"] = float(m.group(7))
-            out["settled"] = m.group(8)
+            if m.group(4) is not None:  # 0.4.0 以降: 判定はワーカーごとの最大。平均は記録だけ
+                out["check_clock"] = "max-worker"
+                out["baseline_mean"] = float(m.group(4))
+            out["recheck_used"], out["recheck_budget"] = int(m.group(5)), int(m.group(6))
+            out["precondition_ms"] = int(m.group(7))
+            out["precondition_ghz"] = float(m.group(8))
+            out["settled"] = m.group(9)
             continue
         m = re.match(r"baseline ([\d.]+)GHz\(all-core\) precondition (\d+)ms -> ([\d.]+)GHz (\S+)", ln)
         if m:
@@ -350,12 +360,28 @@ def trend(values):
     return sxy / sxx * (n - 1) / mean_y * 100 if mean_y else 0.0
 
 
+def check_ratios(r):
+    """回復の確認の値 ÷ 基準クロック (0.3.0 以降)。採用しなかった回と、確かめ直しの前の値も含める。"""
+    if not r.get("baseline"):
+        return []
+    values = [g for t in r["tests"] for a in [t, *t.get("rejected", [])] for g in a.get("chk", [])]
+    return [g / r["baseline"] for g in values]
+
+
+def ratio_text(ratios):
+    low = sum(1 for x in ratios if x < CHECK_RATIO_LINE)
+    return f"確認の値 ÷ 基準: {len(ratios)} 個 最小 {min(ratios):.3f} | {CHECK_RATIO_LINE} 未満 {low} 個"
+
+
 def report_windows(r):
     """0.3.0 (固定時間方式) の要約の、テストごと・診断の報告。"""
     not_recovered = sum(1 for t in r["tests"] if t["not_recovered"])
     budget = sum(1 for t in r["tests"] if t["budget"])
     rejected = sum(len(t["rejected"]) for t in r["tests"])
     print(f"「回復せず」 {not_recovered} 本 | 合計の上限で打ち切り {budget} 本 | 採用しなかった回 {rejected} 回 (V5 (d))")
+    ratios = check_ratios(r)
+    if ratios:
+        print(f"{ratio_text(ratios)} (要約の小数 2 桁の値から。M1)")
     print()
     print("-- テストごと (窓 = ウォームアップ 1 + 本計測 5。npu = 1 単位あたりの時間 ns)")
     for t in r["tests"]:
@@ -487,7 +513,8 @@ def report(r):
         ratio = r["baseline"] / r["start_touch"] if r["start_touch"] > 0 else 0.0
         print(f"clock touch {r['start_touch']} -> wait {r['start_wait']}ms -> baseline {r['baseline']} "
               f"(baseline/touch {ratio:.3f}) | recheck used {r['recheck_used']}/{r['recheck_budget']}ms")
-    print(f"baseline {r['baseline']} | precondition {r['precondition_ms']}ms -> {r['precondition_ghz']} {r['settled']}")
+    mean = f" (max-worker, mean {r['baseline_mean']})" if "baseline_mean" in r else ""
+    print(f"baseline {r['baseline']}{mean} | precondition {r['precondition_ms']}ms -> {r['precondition_ghz']} {r['settled']}")
     status = "valid" if r.get("valid") else "INVALID"
     if r.get("cancelled"):
         status += " CANCELLED"
@@ -579,17 +606,35 @@ def main():
     results = [parse(*x) for x in split_runs(args.files)]
     for r in results:
         report(r)
-    # まとめ: 全コアのプローブのばらつき (現行の求め方。回復の確認と事前負荷に使われた値)
-    probes = []
-    for r in results:
-        if "baseline" in r:
-            probes += [r["baseline"], r["precondition_ghz"]]
-        probes += [t["rec"] for t in r["tests"] if t["rec"] is not None]
-    if len(probes) >= 2:
+    # まとめ: 全コアのプローブのばらつき (回復の確認と事前負荷に使われた値)。求め方の違う版の値は混ぜない
+    for kind in ("all-core", "max-worker"):
+        probes = []
+        for r in results:
+            if r["check_clock"] != kind:
+                continue
+            if "baseline" in r:
+                probes += [r["baseline"], r["precondition_ghz"]]
+            probes += [t["rec"] for t in r["tests"] if t["rec"] is not None]
+        if len(probes) < 2:
+            continue
         mean = statistics.mean(probes)
         sd = statistics.stdev(probes)
-        print(f"全コアのプローブ {len(probes)} 個: mean {mean:.3f} sd {sd:.3f} (CV {sd / mean * 100:.1f}%) "
+        label = " (ワーカーごとの最大)" if kind == "max-worker" else ""
+        print(f"全コアのプローブ{label} {len(probes)} 個: mean {mean:.3f} sd {sd:.3f} (CV {sd / mean * 100:.1f}%) "
               f"min {min(probes)} max {max(probes)} range {(max(probes) - min(probes)) / mean * 100:.1f}%")
+    # まとめ (0.3.0 以降): 回復の確認と事前負荷 (docs/PHASE2_PLAN.md M1)。求め方の違う版は分けて出す
+    for kind in ("all-core", "max-worker"):
+        runs = [r for r in results if r.get("format") == "0.3" and r["check_clock"] == kind]
+        ratios = [x for r in runs for x in check_ratios(r)]
+        if len(runs) < 2 or not ratios:
+            continue
+        # 事前負荷の前に中断した回 (0ms) は、事前負荷の集計に入れない
+        pre = [(r["precondition_ms"], r["settled"]) for r in runs if r["precondition_ms"] > 0]
+        pre_text = (f"事前負荷 {min(pre)[0]}-{max(pre)[0]}ms、落ち着かず {sum(1 for _, s in pre if s != 'settled')} 回"
+                    if pre else "事前負荷 -")
+        print(f"回復の確認と事前負荷 ({kind}、{len(runs)} 回の実行): "
+              f"「回復せず」 {sum(1 for r in runs for t in r['tests'] if t['not_recovered'])} 本 | {ratio_text(ratios)} | "
+              f"{pre_text} (M1)")
     # まとめ (0.3.0): 実行をまたいだスコアの変動係数 (V14。3 回以上あるとき。目標はピーク 2%、持続 3%)。
     # 「回復せず」の付いた回を除いた値も並べる (docs/PHASE1_PLAN.md K1)
     scores = {}

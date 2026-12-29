@@ -73,6 +73,7 @@ void write_attempts(JsonWriter& w, const std::vector<AttemptRecord>& attempts) {
     w.key("adopted"); w.value(a.adopted);
     w.key("wait_ms"); w.value(a.wait_ms);
     w.key("check_ghz"); write_fixed_array(w, a.check_ghz, 3);
+    w.key("check_mean_ghz"); write_fixed_array(w, a.check_mean_ghz, 3);
     w.key("recovered"); w.value(a.recovered);
     w.key("recheck_budget_exhausted"); w.value(a.recheck_budget_exhausted);
     w.key("valid"); w.value(a.valid);
@@ -240,27 +241,29 @@ void write_diagnostics(JsonWriter& w, const Diagnostics& d) {
 // JSON スキーマ (schema_version を変えたら UI 側のパーサも更新すること)
 //
 // {
-//   "schema_version": 8,
-//   "benchmark_version": "0.3.0",
+//   "schema_version": 9,
+//   "benchmark_version": "0.4.0",
 //   "score_formula": "reference_ns_per_unit / median_ns_per_unit * 1000",
 //   "overall_score": 1234.567,          // 最初の段階 (peak) のスコア (各テストスコアの幾何平均)
 //   "scores": { "peak": {...}, "sustained": {...}, "retention" },
 //   "valid": true, "cancelled": false, "interrupted": false, "interruption": "",
 //   "input": { "touches": 0, "touch_ms": [...] },   // 計測中の画面へのタッチ (判定には使わない)
 //   "config": { "warmup_windows": 1, "measured_windows": 5, "logical_cores": 8, "diagnostics",
-//               "start_touch_ghz", "start_wait_ms", "baseline_ghz",
+//               "check_clock": "worker_max", "start_touch_ghz", "start_touch_mean_ghz", "start_wait_ms",
+//               "baseline_ghz", "baseline_mean_ghz",
 //               "recheck": { "max_per_attempt", "interval_ms", "budget_ms", "used_ms", "exhausted" },
-//               "precondition": { "ms", "ghz", "settled" } },
+//               "precondition": { "ms", "ghz", "mean_ghz", "settled" } },
 //   "build":  { "os", "arch", "compiler", "flags_profile", "flags", "optimized" },
 //   "device": { ...プラットフォーム層から渡された情報... },
 //   "tests": [ { "phase", "id", "name", "category", "threads", "window_ms", "reference_ns_per_unit",
 //                "median_ns_per_unit", "score", "valid", "checksum_ok", "stable", "spread", "attempts", "ghz",
-//                "wait_ms", "recovered", "recovery_ghz", "check_ghz", "recheck_budget_exhausted", "touches",
+//                "wait_ms", "recovered", "recovery_ghz", "check_ghz", "check_mean_ghz", "recheck_budget_exhausted",
+//                "touches",
 //                "checksum", "expected_checksum", "t_start_ms", "cpu_khz_before", "cpu_khz_after", "cpu_cap_khz",
 //                "workers": [ { "worker", "ghz_before", "ghz_after" } ],
 //                "windows": [ { "warmup", "units", "ns_per_unit", "units_per_sec",
 //                               "workers": [ { "units", "ns", "cpus", "unit_ns_min", "unit_ns_max" } ] } ],
-//                "attempt_log": [ { "attempt", "adopted", "wait_ms", "check_ghz", ... } ] } ],
+//                "attempt_log": [ { "attempt", "adopted", "wait_ms", "check_ghz", "check_mean_ghz", ... } ] } ],
 //   "cpu_topology": { "source", "max_khz", "capacity", "caches", "perf_levels" },
 //   "diagnostics": { "boost", "clock_probe", "clusters", "matmul_sweep", "freq_samples", ... }   // 診断モード時のみ
 //   "summary_parts": [ "...", ... ], "summary_text": "..."
@@ -287,10 +290,15 @@ void write_diagnostics(JsonWriter& w, const Diagnostics& d) {
 //                             diagnostics.clusters[].measures[].max_ms_per_unit を追加し、kernel の "matmul576" を
 //                             "matmul576p" (n=576 の 1 片) に。diagnostics.matmul_sweep[] の st_units / mt_units /
 //                             st_runs_ns / mt_runs_ns / st_median_ns / mt_median_ns を削除
+// schema 9 (benchmark 0.4.0): 状態の判定のクロック (start_touch_ghz / baseline_ghz / precondition.ghz / check_ghz /
+//                             recovery_ghz) を、ワーカーごとの推定値の平均から最大に替えた (docs/DESIGN.md §5.5)。
+//                             config.check_clock ("worker_max") と、判定に使わない平均の値 (config.start_touch_mean_ghz /
+//                             baseline_mean_ghz / precondition.mean_ghz、tests[].check_mean_ghz、
+//                             attempt_log[].check_mean_ghz) を追加
 std::string to_json(const SuiteResult& r, bool pretty) {
   detail::JsonWriter w(pretty);
   w.begin_object();
-  w.key("schema_version"); w.value(8);
+  w.key("schema_version"); w.value(9);
   w.key("benchmark_version"); w.value(r.benchmark_version);
   w.key("started_utc"); w.value(r.started_utc);
   w.key("score_formula"); w.value("reference_ns_per_unit / median_ns_per_unit * 1000");
@@ -323,9 +331,12 @@ std::string to_json(const SuiteResult& r, bool pretty) {
   w.key("measured_windows"); w.value(r.measured_windows);
   w.key("logical_cores"); w.value(r.logical_cores);
   w.key("diagnostics"); w.value(r.diagnostics_enabled);
+  w.key("check_clock"); w.value(kCheckClock);
   w.key("start_touch_ghz"); w.value_fixed(r.start_touch_ghz, 3);
+  w.key("start_touch_mean_ghz"); w.value_fixed(r.start_touch_mean_ghz, 3);
   w.key("start_wait_ms"); w.value(r.start_wait_ms);
   w.key("baseline_ghz"); w.value_fixed(r.baseline_ghz, 3);
+  w.key("baseline_mean_ghz"); w.value_fixed(r.baseline_mean_ghz, 3);
   w.key("recheck");
   w.begin_object();
   w.key("max_per_attempt"); w.value(r.recheck.max_per_attempt);
@@ -338,6 +349,7 @@ std::string to_json(const SuiteResult& r, bool pretty) {
   w.begin_object();
   w.key("ms"); w.value(r.precondition.ms);
   w.key("ghz"); w.value_fixed(r.precondition.ghz, 3);
+  w.key("mean_ghz"); w.value_fixed(r.precondition.mean_ghz, 3);
   w.key("settled"); w.value(r.precondition.settled);
   w.end_object();
   w.end_object();
@@ -386,6 +398,7 @@ std::string to_json(const SuiteResult& r, bool pretty) {
     w.key("recovered"); w.value(t.recovered);
     w.key("recovery_ghz"); w.value_fixed(t.recovery_ghz, 3);
     w.key("check_ghz"); write_fixed_array(w, t.check_ghz, 3);
+    w.key("check_mean_ghz"); write_fixed_array(w, t.check_mean_ghz, 3);
     w.key("recheck_budget_exhausted"); w.value(t.recheck_budget_exhausted);
     w.key("touches"); w.value(t.touches);
     // 64bit 値は JavaScript/Swift の Double で精度落ちしないよう文字列で出す

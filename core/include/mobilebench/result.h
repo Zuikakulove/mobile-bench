@@ -10,6 +10,11 @@
 
 namespace mb {
 
+// 状態の判定に使うクロックの求め方 (JSON の config.check_clock。docs/DESIGN.md §5.5 の候補 (a)。v0.4.0〜)。
+// 全コアに負荷をかけた直後の、ワーカーごとの実効クロックの推定値の最大。開始のタッチ直後、基準、回復の確認、
+// 事前負荷の 4 つに使う。平均 (*_mean_ghz) は、v0.3.x の値と比べるための記録で、判定には使わない
+inline constexpr const char* kCheckClock = "worker_max";
+
 // 窓 1 つぶんの記録 (採用した回)
 struct WindowRecord {
   bool warmup = false;
@@ -24,7 +29,8 @@ struct AttemptRecord {
   int attempt = 1;                 // 1 始まり
   bool adopted = false;
   int wait_ms = -1;                // 回復待ちの時間 (待っていなければ -1)
-  std::vector<double> check_ghz;   // 回復の確認ごとの値 (順に)
+  std::vector<double> check_ghz;   // 回復の確認ごとの値 (順に)。ワーカーごとの推定値の最大 (kCheckClock)
+  std::vector<double> check_mean_ghz;  // 同じ確認の、ワーカーごとの推定値の平均 (記録だけ。判定には使わない)
   bool recovered = true;
   bool recheck_budget_exhausted = false;  // 確かめ直しの合計の上限で打ち切った
   bool valid = false;
@@ -68,8 +74,9 @@ struct TestResult {
   double ghz = 0.0;         // 計測時の実効クロック (前後の推定値 (全ワーカー) のうち、正の値の平均)
   int wait_ms = -1;         // peak: 計測前の回復待ち時間 (待っていない場合 -1)
   bool recovered = true;    // peak: 確かめ直しの上限までに基準クロックまで回復したか
-  double recovery_ghz = 0.0;  // peak: 最後の確認の全コア実効クロック
-  std::vector<double> check_ghz;          // peak: 採用した回の確認ごとの値
+  double recovery_ghz = 0.0;  // peak: 最後の確認のクロック (check_ghz の最後)
+  std::vector<double> check_ghz;          // peak: 採用した回の確認ごとの値 (ワーカーごとの推定値の最大)
+  std::vector<double> check_mean_ghz;     // peak: 同じ確認の平均 (記録だけ)
   bool recheck_budget_exhausted = false;  // peak: 採用した回で、確かめ直しの合計の上限に達した
 
   // このテストの間 (最初の休みの開始から、最後の計測の終わりまで) の画面へのタッチの数
@@ -86,7 +93,8 @@ struct PhaseResult {
 
 struct PreconditionResult {
   int ms = 0;               // 事前負荷の時間
-  double ghz = 0.0;         // 事前負荷の最後の全コア実効クロック
+  double ghz = 0.0;         // 事前負荷の最後のクロック (ワーカーごとの推定値の最大。落ち着いたかの判定に使う)
+  double mean_ghz = 0.0;    // 同じ推定の平均 (記録だけ)
   bool settled = false;     // クロックが落ち着いたか (false = 上限時間で打ち切り)
 };
 
@@ -128,9 +136,11 @@ struct SuiteResult {
   std::vector<PhaseResult> phases;
   double overall_score = 0.0;  // 最初の段階 (通常は peak) のスコア
   double retention = 0.0;      // 持続率 = sustained / peak (両方あるとき)
-  double start_touch_ghz = 0.0;  // 開始のタッチ直後の全コア実効クロック (記録するだけ。docs/DESIGN.md §5.5 手順 1)
+  double start_touch_ghz = 0.0;  // 開始のタッチ直後のクロック (kCheckClock。記録するだけ。docs/DESIGN.md §5.5 手順 1)
+  double start_touch_mean_ghz = 0.0;  // 同じ推定の平均
   int start_wait_ms = 0;         // 開始待ちの長さ (§5.5 手順 2)
-  double baseline_ghz = 0.0;     // 開始待ちの後の全コア実効クロック (回復判定の基準。§5.5 手順 3)
+  double baseline_ghz = 0.0;     // 開始待ちの後のクロック (kCheckClock。回復判定の基準。§5.5 手順 3)
+  double baseline_mean_ghz = 0.0;  // 同じ推定の平均 (記録だけ)
   RecheckRecord recheck;
   PreconditionResult precondition;
   bool valid = false;          // 全テストが valid か
